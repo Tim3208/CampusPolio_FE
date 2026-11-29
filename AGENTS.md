@@ -95,3 +95,20 @@ const handleProjectClick = (href: string) => {
 - 계획, 시안, 구현 결과, 검증 결과를 구분한다. 시안에 있다는 이유로 구현 완료라고 기록하지 않는다.
 - 문서가 코드와 다르면 현재 구현 사실과 목표/계약을 구분해 설명한다. API 계약이나 승인된 요구사항을 코드에 맞춰 자동으로 바꾸지 않는다.
 - 존재하지 않는 문서를 필수 선행 자료로 안내하지 않는다. 새 도구용 지침이 필요해지면 공통 규칙을 복제하기보다 이 문서로 연결한다.
+
+## 8. Git과 Draft PR 운영 (`Tim3208` 전용)
+
+- **적용 범위와 흐름:** GitHub `Tim3208` 본인 작업에만 적용한다. 다른 팀원은 기존 작업 방식과 자유 형식 PR을 따른다. `Tim3208` 작업은 `main` 직접 push 대신 feature 브랜치에서 `main` 대상 Draft PR을 열고, CI·증빙·독립 Diff 감사를 거친 뒤 사용자가 `Ready for review` 전환 및 병합한다. `main` 직접 push와 병합은 사용자 요청 시에만 수행한다.
+- **PR 본문 작성 (Gemini 4 Neon 전담):** 본문은 [PR 템플릿](.github/pull_request_template.md)과 `npm run pr:meta` 결과를 바탕으로 현 세션이 Gemini 4 Neon이면 음슴체/명사형 간결체(`~함.`/`~됨.`)로 직접 작성한다. Antigravity Neon 사용이 어렵거나 타 앱(Claude Code·Codex 등)에서 작업한 경우 `npm run pr:draft-prompt -- --copy`로 전달 문구를 생성하고 Gemini 앱(Neon) 답변을 `npm run pr:apply-body -- --from-clipboard`로 반영한다.
+- **차등 증빙과 Public 저장소 보안:** 변경 유형(경량 / 로직·API·설정 / UI)에 맞는 증빙을 첨부하고, UI 스크린샷·영상은 `npm run pr:capture`와 `npm run pr:evidence:upload`로 `pr-evidence` orphan 브랜치에 올린다(종료 PR 14일/최근 30개 상한 자동 정리). 이 저장소는 공개(Public) 저장소이므로 Mock/Storybook 화면을 기본으로 촬영하며 `.env.local` 값, OAuth 토큰, 세션 쿠키, 실제 학생 이메일·개인정보는 본문·증빙에 절대 포함하지 않는다.
+- **독립 Diff 감사:** `npm run pr:meta`가 위험 경로 접촉을 표시하면 `npm run pr:audit`으로 별도 읽기 전용 세션 감사를 실행해 PR 코멘트에 남긴다. 상세 절차와 위험 경로 기준은 [Draft PR 작업 안내](docs/ai/draft-pr-workflow.md)와 [PR 증빙 도구 안내](scripts/pr-evidence/README.md)를 따른다.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

@@ -58,7 +58,7 @@ export const Disabled: Story = {
     const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
     await expect(editor).toHaveAttribute("contenteditable", "false");
     await expect(editor).toHaveAttribute("aria-disabled", "true");
-    for (const name of ["제목 삽입", "굵게", "기울임", "목록 삽입", "링크 삽입", "이미지 삽입"]) await expect(canvas.getByRole("button", { name })).toBeDisabled();
+    for (const name of ["제목 삽입", "굵게", "기울임", "목록 삽입", "링크 삽입", "이미지 삽입", "Markdown 원문 편집"]) await expect(canvas.getByRole("button", { name })).toBeDisabled();
     await expect(args.onImageButtonClick).not.toHaveBeenCalled();
   },
 };
@@ -122,6 +122,104 @@ export const ImageCallback: Story = {
     await expect(args.onChange).toHaveBeenLastCalledWith(`![${editorImage.name}](${editorImage.url})`);
     await expect(canvas.getByRole("img", { name: editorImage.name })).toHaveAttribute("src", editorImage.url);
     await expect(canvas.getByTestId("markdown-output")).toHaveTextContent(`![${editorImage.name}](${editorImage.url})`);
+  },
+};
+
+export const WhitespaceAndRawModePreserved: Story = {
+  args: {
+    initialMarkdown: "첫 줄 두 칸 줄바꿈  \n    네 칸 들여쓰기 코드\n\n\n세 줄 개행 뒤 마지막 문단",
+  },
+  /** 일부 줄만 편집해도 변경하지 않은 줄의 두 칸 줄바꿈·들여쓰기·연속 개행이 그대로 보존되는지 확인한다. */
+  async play({ canvasElement, args }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const lastParagraph = await canvas.findByText("세 줄 개행 뒤 마지막 문단");
+
+    const range = document.createRange();
+    range.selectNodeContents(lastParagraph);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    await userEvent.keyboard(" 추가");
+    const expectedAfterRichEdit =
+      "첫 줄 두 칸 줄바꿈  \n    네 칸 들여쓰기 코드\n\n\n세 줄 개행 뒤 마지막 문단 추가";
+    await expect(args.onChange).toHaveBeenLastCalledWith(expectedAfterRichEdit);
+
+    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
+    const rawTextbox = canvas.getByRole("textbox", { name: "프로젝트 본문" });
+    await expect(rawTextbox).toHaveValue(expectedAfterRichEdit);
+  },
+};
+
+export const MixedLineEndingsPreserved: Story = {
+  args: {
+    initialMarkdown: "첫 줄 CRLF\r\n둘째 줄 LF\n셋째 줄",
+  },
+  /** 혼합 줄바꿈(CRLF+LF) 원문은 무변경 포커스 해제·모드 전환 시 변형되지 않고, 원문 모드와 서식 모드 부분 편집 모두에서 미수정 줄의 구분자를 보존한다. */
+  async play({ canvasElement, args }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
+    await canvas.findByText("셋째 줄");
+
+    // 무변경 포커스 후 해제 시 onChange가 불필요하게 호출되지 않는다.
+    await userEvent.click(editor);
+    await userEvent.click(canvas.getByRole("heading", { name: "Markdown 편집기" }));
+    await expect(args.onChange).not.toHaveBeenCalled();
+
+    // 원문 편집 모드로 전환한 뒤 마지막 줄 끝에 직접 타이핑해도 앞선 CRLF와 LF 구분자가 각각 보존된다.
+    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
+    await expect(args.onChange).not.toHaveBeenCalled();
+    const rawTextarea = canvas.getByRole("textbox", { name: "프로젝트 본문" }) as HTMLTextAreaElement;
+    await userEvent.click(rawTextarea);
+    rawTextarea.setSelectionRange(rawTextarea.value.length, rawTextarea.value.length);
+    await userEvent.keyboard(" 원문");
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      "첫 줄 CRLF\r\n둘째 줄 LF\n셋째 줄 원문",
+    );
+
+    // 다시 서식 모드로 돌아가 마지막 줄에 이어서 입력해도 줄별 구분자가 그대로 유지된다.
+    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
+    const thirdParagraph = await canvas.findByText("셋째 줄 원문");
+    const range = document.createRange();
+    range.selectNodeContents(thirdParagraph);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    await userEvent.keyboard(" 서식");
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      "첫 줄 CRLF\r\n둘째 줄 LF\n셋째 줄 원문 서식",
+    );
+  },
+};
+
+export const DuplicateLinesMixedLineEndingsDeleted: Story = {
+  args: {
+    initialMarkdown: "A\r\nA\nB",
+  },
+  /** 같은 내용의 줄이 반복되는 혼합 개행(`A\\r\\nA\\nB`)에서 첫 줄 삭제 시 `A\\nB`, 둘째 줄 삭제 시 `A\\r\\nB`로 미수정 줄의 개행 구분자를 정확히 보존한다. */
+  async play({ canvasElement, args }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+
+    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
+    const firstTextarea = canvas.getByRole("textbox", { name: "프로젝트 본문" }) as HTMLTextAreaElement;
+    await userEvent.click(firstTextarea);
+    firstTextarea.setSelectionRange(0, 2);
+    await userEvent.keyboard("{Backspace}");
+    await expect(args.onChange).toHaveBeenLastCalledWith("A\nB");
+
+    await userEvent.click(canvas.getByRole("button", { name: "시나리오 초기화" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
+    const secondTextarea = canvas.getByRole("textbox", { name: "프로젝트 본문" }) as HTMLTextAreaElement;
+    await userEvent.click(secondTextarea);
+    secondTextarea.setSelectionRange(2, 4);
+    await userEvent.keyboard("{Backspace}");
+    await expect(args.onChange).toHaveBeenLastCalledWith("A\r\nB");
   },
 };
 

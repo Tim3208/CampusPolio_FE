@@ -1,4 +1,6 @@
-import { apiRequest, type ApiRequestInit } from "@/shared/api"
+import "../model/register-mock-contract"
+
+import { ApiError, apiRequest, type ApiRequestInit } from "@/shared/api"
 
 import type {
   ProjectSearchApiItem,
@@ -7,8 +9,54 @@ import type {
   ProjectSearchPage,
   ProjectSearchQuery,
 } from "../model/types"
+import { MAX_PROJECT_SEARCH_PAGE } from "../model/write-contract"
 
 const projectsSearchPath = "/api/projects"
+const minProjectSearchSize = 1
+const maxProjectSearchSize = 50
+
+/**
+ * 공개 검색 요청의 page(0~int32 상한 정수)와 size(1~50 정수) 범위를 검사한다.
+ * @param page 요청 페이지 번호
+ * @param size 요청 페이지 크기
+ */
+function assertValidProjectSearchPagination(page: number, size: number) {
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 0 ||
+    page > MAX_PROJECT_SEARCH_PAGE
+  ) {
+    const message = `페이지 번호는 0에서 ${MAX_PROJECT_SEARCH_PAGE.toLocaleString("ko-KR")} 사이의 정수여야 합니다.`
+    throw new ApiError(
+      message,
+      400,
+      {
+        code: "INVALID_PAGE_REQUEST",
+        message,
+        success: false,
+      },
+      "INVALID_PAGE_REQUEST"
+    )
+  }
+
+  if (
+    !Number.isSafeInteger(size) ||
+    size < minProjectSearchSize ||
+    size > maxProjectSearchSize
+  ) {
+    const message = `페이지 크기는 ${minProjectSearchSize}에서 ${maxProjectSearchSize} 사이의 정수여야 합니다.`
+    throw new ApiError(
+      message,
+      400,
+      {
+        code: "INVALID_PAGE_REQUEST",
+        message,
+        success: false,
+      },
+      "INVALID_PAGE_REQUEST"
+    )
+  }
+}
 
 /**
  * 프로젝트 검색 API 응답 항목을 화면에서 안전하게 사용할 수 있는 형태로 보정한다.
@@ -67,7 +115,8 @@ export async function searchProjects(
   init: Pick<ApiRequestInit, "cache" | "headers"> = {}
 ): Promise<ProjectSearchPage> {
   const { page = 0, size = 9 } = query
-  const params = createProjectSearchParams(query)
+  assertValidProjectSearchPagination(page, size)
+  const params = createProjectSearchParams({ ...query, page, size })
   const response = await apiRequest<ProjectSearchApiPage>(
     `${projectsSearchPath}?${params.toString()}` as `/${string}`,
     {

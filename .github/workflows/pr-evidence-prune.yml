@@ -1,0 +1,75 @@
+name: Prune PR Evidence
+
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    # 매주 일요일 UTC 19:00 (한국 시각 월요일 04:00)
+    - cron: '0 19 * * 0'
+  workflow_dispatch:
+    inputs:
+      retention_days:
+        description: '종료된 PR 증빙 보관 일수'
+        required: false
+        default: '14'
+      max_folders:
+        description: '최대 보관 증빙 폴더 수'
+        required: false
+        default: '30'
+      dry_run:
+        description: '실제 삭제 없이 대상만 출력'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: pr-evidence-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Prune old pr-evidence folders
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.user.login == 'Tim3208' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Use Node from .nvmrc
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          architecture: x64
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Prune and compact pr-evidence branch
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RETENTION_DAYS: ${{ inputs.retention_days || '14' }}
+          MAX_FOLDERS: ${{ inputs.max_folders || '30' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RETENTION_DAYS}" =~ ^[0-9]+$ ]] || [[ ! "${MAX_FOLDERS}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "retention_days는 0 이상의 정수, max_folders는 1 이상의 정수여야 합니다." >&2
+            exit 1
+          fi
+          args=(--retention-days "${RETENTION_DAYS}" --max-folders "${MAX_FOLDERS}" --compact)
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          node scripts/pr-evidence/prune-evidence.mts "${args[@]}"

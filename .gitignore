@@ -44,3 +44,4 @@ next-env.d.ts
 
 datas*
 tools*
+.pr-evidence-tmp/

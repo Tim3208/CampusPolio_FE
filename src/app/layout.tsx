@@ -2,9 +2,12 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
 
+import { ensureProjectMockContractRegistered } from "@/entities/project";
 import { AppHeader } from "@/widgets/header";
 import { analyticsConfig } from "@/shared/config/analytics";
 import { GoogleAnalytics } from "@/shared/lib/analytics";
+
+ensureProjectMockContractRegistered();
 
 export const metadata: Metadata = {
   title: "CampusPolio",

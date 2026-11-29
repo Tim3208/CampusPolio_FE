@@ -11,6 +11,10 @@ const stripTrailingSlash = (value: string) => value.replace(/\/+$/, "");
 const apiBaseUrl = stripTrailingSlash(process.env.NEXT_PUBLIC_API_BASE_URL ?? "");
 
 const nextConfig: NextConfig = {
+  experimental: {
+    // 100MB 이미지 업로드와 multipart 헤더·경계 오버헤드가 외부 /api rewrite에서 잘리지 않게 한다.
+    proxyClientMaxBodySize: "110mb",
+  },
   images: {
     remotePatterns: [
       {

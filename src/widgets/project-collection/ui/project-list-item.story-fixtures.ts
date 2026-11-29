@@ -3,6 +3,7 @@ import { searchProject } from "./project-card.story-fixtures";
 
 export const listItemFixtures = {
   normal: searchProject,
+  liked: { ...searchProject, isLiked: true },
   noDescription: { ...searchProject, description: "" },
   noAuthor: { ...searchProject, users: [] },
   noTags: { ...searchProject, tags: [] },

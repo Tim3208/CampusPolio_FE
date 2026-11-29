@@ -1,12 +1,33 @@
 import { isEditorDocsEmbed } from "./rich-markdown-editor.story-helpers";
 import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { Meta, StoryObj } from "@storybook/nextjs-vite";
-import { expect, userEvent, waitFor, within } from "storybook/test";
+import { createEvent, expect, fireEvent, userEvent, waitFor, within } from "storybook/test";
 import { getRouter } from "@storybook/nextjs-vite/navigation.mock";
 import { ScenarioControls, useScenarioReset } from "../../../../../.storybook/scenario-controls";
 import { ProjectEditorForm } from "./project-editor-form";
-import { createEditorPngFile, editorPngUrl, editorA11yLimitations, editorProject, editorProjectId, editorScenarios, maxEditorFileBytes, type EditorScenario } from "./project-editor-form.story-fixtures";
-import { disposeEditorSession, editorHandlers, expectSaved, fillEditor, getEditorFileInput, getEditorRequests, getEditorSnapshot, releaseEditorResponses, resetEditorSession, subscribeEditorRequests } from "./project-editor-form.story-helpers";
+import {
+  createEditorPngFile,
+  editorProject,
+  editorProjectFiles,
+  editorProjectId,
+  editorScenarios,
+  maxEditorFileBytes,
+  permanentThumbnailFixture,
+  publishableContentFixture,
+  type EditorScenario,
+} from "./project-editor-form.story-fixtures";
+import {
+  disposeEditorSession,
+  editorHandlers,
+  expectSavedRequests,
+  fillEditorForPublish,
+  getEditorFileInput,
+  getEditorRequests,
+  getEditorSnapshot,
+  releaseEditorResponses,
+  resetEditorSession,
+  subscribeEditorRequests,
+} from "./project-editor-form.story-helpers";
 
 type FormArgs = { mode: "create" | "edit"; scenario: EditorScenario };
 /** 폼 초기값/시나리오 전환과 명시적 초기화에서만 form 인스턴스를 바꾼다. */
@@ -37,334 +58,935 @@ const meta = {
   },
   parameters: {
     layout: "fullscreen", msw: { handlers: editorHandlers },
-    docs: { story: { inline: false, height: "800px" }, description: { component: "Docs는 iframe별 초기 상태와 수동 조작을 제공하며 자동 play는 Canvas와 Vitest에서 실행한다. 원래 ProjectEditorForm을 실제 브라우저에서 조작한다. Playground 진입은 create 저장/업로드를 자동 실행하지 않는다. edit는 원래 GET 조회를 실행한다. 지연 시나리오는 '지연 응답 완료'로 진행하고 초기화/재방문으로 정리한다. 링크 prompt는 RichMarkdownEditor 전용 사례에서 확인한다. 사용자 정보 명세에는 userId query가 필수지만 현재 client는 세션 방식으로 query를 생략한다. MSW는 현재 client의 UI 경계를 확인하며 실제 서버 수용·권한·업로드·저장·rollback은 보장하지 않는다. 파일 크기 50MB 문구는 50×1024×1024 bytes다. MIME과 확장자 허용은 현 제품의 OR 규칙을 따른다. 제작 연도/학기/학과는 현재 저장 payload에 포함되지 않는다.\n\n접근성 미완료(todo): 기존 업로드된 파일 문구 대비 4.34:1, 공개 등록 설명 대비 3.90:1이 4.5:1에 미달한다. loading/error를 제외한 아래 21개 ID는 동작 검사와 접근성 통과를 분리한다. 제품 색상은 변경하지 않는다.\n\n" + Object.keys(editorA11yLimitations).map((id) => "- " + id).join("\n") } },
+    docs: { story: { inline: false, height: "800px" }, description: { component: "백엔드 1차 변경 계약(다섯 필드 전체 저장·단일 publish, OWNER 확인, 목적별 이미지 업로드 ?purpose=..., 파일 목록 복원·서버 삭제, 5분 임시 URL 유입 차단)을 적용한 ProjectEditorForm 스토리입니다." } },
   },
   /** 스토리/Controls 전환마다 독립된 요청·지연 세션을 사용한다. */
   beforeEach(context) {
     resetEditorSession(context.args.scenario);
-    const limitation = editorA11yLimitations[context.id];
-    if (limitation) {
-      context.parameters.a11y = { ...context.parameters.a11y, test: "todo" };
-      context.parameters.docs = { ...context.parameters.docs, description: { ...context.parameters.docs?.description, story: `${context.parameters.docs?.description?.story ?? ""}\n접근성 미완료(todo): ${limitation}` } };
-    }
     return disposeEditorSession;
   },
 } satisfies Meta<FormArgs>;
 export default meta;
 type Story = StoryObj<typeof meta>;
+
 const base = `/api/projects/${editorProjectId}`;
-const createSequence = ["GET /api/users/me", "POST /api/projects", `PATCH ${base}`];
+const editInitSequence = ["GET /api/users/me", `GET ${base}`, `GET ${base}/files`];
 
 export const Playground: Story = {};
+
 export const EditLoaded: Story = {
   args: { mode: "edit" },
-  /** 실제 조회 응답으로 제목·본문·태그 초기값을 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** OWNER 본인 확인 후 기존 제목·독립 설명·본문·영구 썸네일·태그·서버 파일 목록을 복원하는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     await expect(await canvas.findByLabelText("프로젝트 제목")).toHaveValue(editorProject.title);
-    await waitFor(() => expect(canvas.getByRole("textbox", { name: "프로젝트 본문" })).toHaveTextContent(editorProject.content));
+    await expect(canvas.getByLabelText("프로젝트 요약 설명")).toHaveValue(editorProject.description);
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue(permanentThumbnailFixture);
+    await expect(canvas.getByText(editorProjectFiles[0].originalName)).toBeVisible();
+    await expect(canvas.getByText(editorProjectFiles[1].originalName)).toBeVisible();
     await expect(canvas.getByRole("button", { name: "수정 저장" })).toBeEnabled();
   },
 };
+
 export const EditLoading: Story = {
   args: { mode: "edit", scenario: "load-pending" },
   /** 제어된 조회 지연 화면을 확인하고 자동으로 완료하지 않는다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return; await expect(await within(canvasElement).findByText("프로젝트 정보를 불러오는 중입니다.")).toBeVisible(); },
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    await expect(await within(canvasElement).findByText("프로젝트 정보를 불러오는 중입니다.")).toBeVisible();
+  },
 };
+
 export const EditLoadError: Story = {
   args: { mode: "edit", scenario: "load-error" },
-  /** 조회 실패의 기존 문구와 목록 복귀를 검증한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 조회 실패 시 변경 컨트롤을 열지 않고 다시 시도·복귀 버튼을 제공한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     await expect(await canvas.findByText("프로젝트 정보를 불러오지 못했습니다")).toBeVisible();
+    await expect(canvas.queryByLabelText("프로젝트 제목")).not.toBeInTheDocument();
     await userEvent.click(canvas.getByRole("button", { name: "프로젝트 모음으로 돌아가기" }));
     await expect(getRouter().push).toHaveBeenCalledWith("/mypage/projects");
   },
 };
-export const Publish: Story = {
-  /** 공개 create만 draft→PATCH→publish를 실행하는지 wire body와 순서를 검사한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
-    await fillEditor(canvasElement);
-    await userEvent.click(within(canvasElement).getByRole("button", { name: "등록하기" }));
-    await expectSaved([...createSequence, `POST ${base}/publish`]);
-    await expect(getEditorRequests()[1].body).toEqual({ title: "새 프로젝트", description: "저장 본문" });
-    await expect(getEditorRequests()[2].body).toEqual({ title: "새 프로젝트", description: "저장 본문", content: "저장 본문", tags: [] });
-    await expect(getEditorRequests()[3].body).toEqual({ title: "새 프로젝트", content: "저장 본문", tags: [] });
+
+export const EditNotFound: Story = {
+  args: { mode: "edit", scenario: "load-not-found" },
+  /** 404 PROJECT_NOT_FOUND에서 비공개 추론 없이 부재 문구와 다시 불러오기·복귀를 제공한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText("대상을 찾을 수 없습니다")).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "다시 불러오기" })).toBeEnabled();
+    await expect(canvas.queryByLabelText("프로젝트 제목")).not.toBeInTheDocument();
   },
 };
+
+export const MemberCannotOpenEditor: Story = {
+  args: { mode: "edit", scenario: "member-viewer" },
+  /** 상세 조회가 가능한 MEMBER여도 OWNER가 아니면 변경 컨트롤을 열지 않는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText("프로젝트 소유자만 수정할 수 있습니다")).toBeVisible();
+    await expect(canvas.queryByLabelText("프로젝트 제목")).not.toBeInTheDocument();
+    await expect(canvas.queryByRole("button", { name: "수정 저장" })).not.toBeInTheDocument();
+  },
+};
+
+export const Publish: Story = {
+  /** 공개 create는 선행 PATCH 없이 POST /api/projects 후 단일 publish(다섯 키 포함)만 전송한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    await fillEditorForPublish(canvasElement);
+    await userEvent.click(within(canvasElement).getByRole("button", { name: "등록하기" }));
+    await expectSavedRequests(["POST /api/projects", `POST ${base}/publish`]);
+    await expect(getEditorRequests()[0].body).toEqual({
+      title: "새 프로젝트",
+      description: publishableContentFixture,
+    });
+    await expect(getEditorRequests()[1].body).toEqual({
+      title: "새 프로젝트",
+      description: publishableContentFixture,
+      content: publishableContentFixture,
+      thumbnail: permanentThumbnailFixture,
+      tags: [],
+    });
+  },
+};
+
 export const Draft: Story = {
-  /** 임시 저장은 본문 없이 가능하고 발행 요청을 하지 않는다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 썸네일과 태그가 없는 새 초안도 thumbnail: ""과 tags: []를 포함한 다섯 키 전체로 PATCH된다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "임시 제목");
     await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
-    await expectSaved(createSequence);
+    await expectSavedRequests(["POST /api/projects", `PATCH ${base}`]);
+    await expect(getEditorRequests()[1].body).toEqual({
+      title: "임시 제목",
+      description: "",
+      content: "",
+      thumbnail: "",
+      tags: [],
+    });
   },
 };
+
 export const PrivateSave: Story = {
-  /** 비공개 저장의 원래 toggle과 draft→PATCH 경계를 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 비공개 초안 저장 토글에서 폼 제출이 publish 없이 다섯 키 PATCH만 수행하는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: /공개 등록/ }));
     await userEvent.click(canvas.getByRole("button", { name: "비공개 저장" }));
-    await expect(canvas.getByText("비공개로 저장하려면 프로젝트 제목을 입력해주세요.")).toBeVisible();
+    await expect(canvas.getByLabelText("프로젝트 제목")).toHaveAttribute("aria-invalid", "true");
     await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "비공개 제목");
     await userEvent.click(canvas.getByRole("button", { name: "비공개 저장" }));
-    await expectSaved(createSequence);
+    await expectSavedRequests(["POST /api/projects", `PATCH ${base}`]);
+    await expect(getEditorRequests()[1].body).toEqual({
+      title: "비공개 제목",
+      description: "",
+      content: "",
+      thumbnail: "",
+      tags: [],
+    });
   },
 };
+
 export const EditSave: Story = {
   args: { mode: "edit" },
-  /** edit 저장에서는 기존 ID의 PATCH만 수행하고 draft/publish를 추가하지 않는다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 제목만 수정한 기존 글 저장 시 기존 독립 설명·본문·영구 썸네일·태그가 손실 없이 그대로 보존된다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const titleInput = await canvas.findByDisplayValue(editorProject.title);
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "수정된 캠퍼스 기록");
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    await expectSavedRequests([...editInitSequence, `PATCH ${base}`]);
+    await expect(getEditorRequests().at(-1)?.body).toEqual({
+      title: "수정된 캠퍼스 기록",
+      description: editorProject.description,
+      content: editorProject.content,
+      thumbnail: permanentThumbnailFixture,
+      tags: editorProject.tags,
+    });
+  },
+};
+
+export const UnrestorableOriginBlocked: Story = {
+  args: { mode: "edit", scenario: "ephemeral-origin" },
+  /** 만료형 서명 URL만 남아 원본 저장값을 복원할 수 없는 기존 글은 전체 저장 요청 전에 멈추고 안내한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     await canvas.findByDisplayValue(editorProject.title);
+    await expect(canvas.getByText(/임시 표시용 이미지 URL이 감지되어/)).toBeVisible();
+    const requestCountBeforeSave = getEditorRequests().length;
     await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
-    await expectSaved([`GET ${base}`, "GET /api/users/me", `PATCH ${base}`]);
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveAttribute("aria-invalid", "true");
+    await expect(getEditorRequests()).toHaveLength(requestCountBeforeSave);
+    await expect(getRouter().push).not.toHaveBeenCalled();
   },
 };
+
 export const Validation: Story = {
-  /** 빈 제목/본문과 실제 maxLength 255 및 연속 입력 focus를 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 제목 trim 기준 255/256자(선행 공백 붙여넣기 무절단 포함), 설명 1,000/1,001자, 썸네일 누락·불완전 URL(`https://`)·500/501자, 본문 공백 제외 29/30자 경계를 요청 직전 검사한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
-    await expect(canvas.getByText("임시 저장하려면 프로젝트 제목을 입력해주세요.")).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
-    await expect(canvas.getByText("프로젝트 제목과 본문을 입력해주세요.")).toBeVisible();
+    await expect(canvas.getByLabelText("프로젝트 제목")).toHaveAttribute("aria-invalid", "true");
+
     const title = canvas.getByLabelText("프로젝트 제목");
-    await userEvent.type(title, "가".repeat(256));
-    await expect(title).toHaveValue("가".repeat(255)); await expect(title).toHaveFocus();
-    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
-    await expect(canvas.getByText("프로젝트 제목과 본문을 입력해주세요.")).toBeVisible();
+    await userEvent.click(title);
+    await userEvent.paste("가".repeat(256));
+    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
+    await expect(title).toHaveAttribute("aria-invalid", "true");
     await expect(getEditorRequests()).toHaveLength(0);
+
+    // 선행·후행 공백과 함께 붙여넣은 255자 제목은 원시 길이 때문에 끝 글자가 잘리지 않고 trim 기준 255자로 보존된다.
+    await userEvent.clear(title);
+    await userEvent.click(title);
+    const paddedValidTitle = `   ${"가".repeat(255)}  `;
+    await userEvent.paste(paddedValidTitle);
+    await expect(title).toHaveValue(paddedValidTitle);
+
+    const description = canvas.getByLabelText("프로젝트 요약 설명");
+    await userEvent.clear(description);
+    await userEvent.click(description);
+    await userEvent.paste("설".repeat(1001));
+    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
+    await expect(description).toHaveAttribute("aria-invalid", "true");
+    await userEvent.clear(description);
+    await userEvent.click(description);
+    await userEvent.paste("설".repeat(1000));
+
+    const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
+    await userEvent.click(editor);
+    await userEvent.type(editor, `${"가".repeat(29)}   `);
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    await expect(canvas.getByRole("status")).toHaveTextContent("공개 등록하려면 본문을 공백 제외 최소 30자 이상 작성해주세요.");
+
+    await userEvent.type(editor, "나");
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveAttribute("aria-invalid", "true");
+
+    const thumbnailInput = canvas.getByLabelText("대표 이미지 주소");
+    await userEvent.click(thumbnailInput);
+    await userEvent.paste("https://");
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    await expect(thumbnailInput).toHaveAttribute("aria-invalid", "true");
+    await expect(getEditorRequests()).toHaveLength(0);
+
+    await userEvent.clear(thumbnailInput);
+    await userEvent.click(thumbnailInput);
+    await userEvent.paste("https://example.com/" + "a".repeat(481));
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    await expect(thumbnailInput).toHaveAttribute("aria-invalid", "true");
+    await expect(getEditorRequests()).toHaveLength(0);
+
+    await userEvent.clear(thumbnailInput);
+    await userEvent.click(thumbnailInput);
+    await userEvent.paste(permanentThumbnailFixture);
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    await expectSavedRequests(["POST /api/projects", `POST ${base}/publish`]);
+    await expect(getEditorRequests().at(-1)?.body).toMatchObject({
+      title: "가".repeat(255),
+      thumbnail: permanentThumbnailFixture,
+    });
   },
 };
+
 export const TagsBoundary: Story = {
-  /** trim/# 제거·중복·10개/11번째 제한·삭제를 실제 Enter 입력으로 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 태그 각 10/11자 경계, 공백·# 정리, 중복 예방, 최대 10개/11번째 차단을 실제 입력으로 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
-    const input = canvas.getByPlaceholderText("새로운 태그 입력 후 Enter...");
-    await userEvent.type(input, "  #AI  {Enter}");
-    await expect(canvas.getByRole("button", { name: /AI 태그 삭제/ })).toBeVisible();
-    await userEvent.type(input, "AI{Enter}");
-    await expect(canvas.getAllByRole("button", { name: /태그 삭제/ })).toHaveLength(1);
+    const input = canvas.getByLabelText("새 태그 입력");
+    await userEvent.type(input, "열한글자초과태그입니당{Enter}");
+    await expect(canvas.getByRole("status")).toHaveTextContent("태그는 각 10자 이하로 입력해주세요.");
+    await expect(canvas.queryAllByRole("button", { name: /태그 삭제/ })).toHaveLength(0);
     await userEvent.clear(input);
+    await userEvent.type(input, "정확히열글자태그임요{Enter}");
+    await expect(canvas.getByRole("button", { name: /정확히열글자태그임요 태그 삭제/ })).toBeVisible();
+    await userEvent.type(input, "  #정확히열글자태그임요  {Enter}");
+    await expect(canvas.getAllByRole("button", { name: /태그 삭제/ })).toHaveLength(1);
     for (let i = 1; i < 10; i++) await userEvent.type(input, `태그${i}{Enter}`);
     await userEvent.type(input, "열한번째{Enter}");
     await expect(canvas.getAllByRole("button", { name: /태그 삭제/ })).toHaveLength(10);
-    await expect(canvas.getByText("태그는 최대 10개까지 추가할 수 있습니다.")).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: /AI 태그 삭제/ }));
+    await expect(canvas.getByRole("status")).toHaveTextContent("태그는 최대 10개까지 추가할 수 있습니다.");
+    await userEvent.click(canvas.getByRole("button", { name: /정확히열글자태그임요 태그 삭제/ }));
     await expect(canvas.getAllByRole("button", { name: /태그 삭제/ })).toHaveLength(9);
   },
 };
+
 export const Saving: Story = {
   args: { scenario: "save-pending" },
-  /** 저장 지연 동안 실제 disabled 버튼과 완료 뒤 이동을 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
-    const canvas = within(canvasElement); await fillEditor(canvasElement);
+  /** 단일 publish 대기 동안 중복 제출이 차단되고 응답 완료 후 목록으로 이동하는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await fillEditorForPublish(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
-    await waitFor(() => expect(getEditorRequests()).toHaveLength(3));
+    await waitFor(() => expect(getEditorRequests()).toHaveLength(2));
     await expect(canvas.getByRole("button", { name: "등록 중..." })).toBeDisabled();
     await expect(canvas.getByRole("button", { name: "임시 저장" })).toBeDisabled();
     await expect(getRouter().push).not.toHaveBeenCalled();
     await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
-    await expectSaved([...createSequence, `POST ${base}/publish`]);
+    await expectSavedRequests(["POST /api/projects", `POST ${base}/publish`]);
   },
 };
-/** 실제 저장 오류 Dialog의 action과 원래 next 경로를 확인하는 고정 사례다. */
-function saveError(scenario: EditorScenario, title: string, action: string, path?: string, mode: "create" | "edit" = "create"): Story {
-  return { args: { scenario, mode }, async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+
+export const Unauthorized: Story = {
+  args: { scenario: "unauthorized" },
+  /** 401 UNAUTHORIZED 시 로그인 안내와 복귀 경로를 표시하고 자동 재시도하지 않는다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    await fillEditorForPublish(canvasElement);
+    await userEvent.click(within(canvasElement).getByRole("button", { name: "등록하기" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "로그인이 필요합니다" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "로그인하기" }));
+    await expect(getRouter().push).toHaveBeenCalledWith("/login?next=%2Fprojects%2Fnew");
+  },
+};
+
+export const UnverifiedDraftAllowed: Story = {
+  args: { scenario: "unverified" },
+  /** 미인증 로그인 사용자도 대학 인증 없이 초안 생성과 PATCH 저장이 가능한지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
-    if (mode === "edit") await canvas.findByDisplayValue(editorProject.title); else await fillEditor(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: mode === "edit" ? "수정 저장" : "등록하기" }));
-    const body = within(canvasElement.ownerDocument.body);
-    const dialog = await body.findByRole("dialog", { name: title });
-    await userEvent.click(within(dialog).getByRole("button", { name: action }));
-    if (path) await expect(getRouter().push).toHaveBeenCalledWith(path);
-    else await expect(getRouter().push).not.toHaveBeenCalled();
-  } };
-}
-export const Unauthorized = saveError("unauthorized", "로그인이 필요합니다", "로그인하기", "/login?next=%2Fprojects%2Fnew");
-export const Unverified = saveError("unverified", "학교 이메일 인증이 필요합니다", "학교 이메일 인증하기", "/verify-email?next=%2Fprojects%2Fnew");
-export const ForbiddenEdit = saveError("forbidden", "학교 이메일 인증이 필요합니다", "학교 이메일 인증하기", `/verify-email?next=%2Fprojects%2F${editorProjectId}%2Fedit`, "edit");
-export const SaveError = saveError("save-error", "요청을 처리하지 못했습니다", "확인");
+    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "미인증 초안 작업");
+    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
+    await expectSavedRequests(["POST /api/projects", `PATCH ${base}`]);
+  },
+};
+
+export const Unverified: Story = {
+  args: { scenario: "unverified" },
+  /** 미인증 사용자의 발행 403 PROJECT_PUBLISH_FORBIDDEN에서 같은 초안 ID로 저장 후 인증 경로로 이동한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    await fillEditorForPublish(canvasElement);
+    await userEvent.click(within(canvasElement).getByRole("button", { name: "등록하기" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "학교 이메일 인증이 필요합니다" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "학교 이메일 인증하기" }));
+    await expectSavedRequests(
+      ["POST /api/projects", `POST ${base}/publish`, `PATCH ${base}`],
+      `/verify-email?next=%2Fprojects%2F${editorProjectId}%2Fedit`,
+    );
+  },
+};
+
+export const ForbiddenEdit: Story = {
+  args: { mode: "edit", scenario: "forbidden" },
+  /** 쓰기 직전 권한이 바뀐 403 PROJECT_FORBIDDEN에서는 이메일 인증 버튼 없이 OWNER 전용 안내만 표시한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "소유자 전용 작업입니다" });
+    await expect(within(dialog).queryByRole("button", { name: /인증/ })).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+    await expect(getRouter().push).not.toHaveBeenCalled();
+  },
+};
+
+export const NotFoundWrite: Story = {
+  args: { mode: "edit", scenario: "not-found-write" },
+  /** 저장 도중 대상이 사라진 404 PROJECT_NOT_FOUND에서 부재 안내를 표시하고 입력을 보존한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "대상을 찾을 수 없습니다" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+    await expect(canvas.getByLabelText("프로젝트 제목")).toHaveValue(editorProject.title);
+  },
+};
+
+export const SaveError: Story = {
+  args: { scenario: "save-error" },
+  /** 5xx 서버 오류에서 인증 문제로 단정하지 않고 입력과 생성된 초안 ID를 유지한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await fillEditorForPublish(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "요청을 처리하지 못했습니다" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+    await expect(canvas.getByText(`작업 중인 프로젝트 ID: #${editorProjectId}`)).toBeVisible();
+    await expect(getRouter().push).not.toHaveBeenCalled();
+  },
+};
+
 export const Retry: Story = {
   args: { scenario: "retry" },
-  /** PATCH 실패 뒤 입력과 draft ID를 보존한 채 재시도한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
-    const canvas = within(canvasElement); await fillEditor(canvasElement);
+  /** 초안 생성 성공 후 publish만 실패했을 때 재시도 시 새 초안을 중복 생성하지 않고 같은 ID로 재요청한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await fillEditorForPublish(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
     const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
     await expect(canvas.getByLabelText("프로젝트 제목")).toHaveValue("  새 프로젝트  ");
     await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
-    await expectSaved([...createSequence, "GET /api/users/me", `PATCH ${base}`, `POST ${base}/publish`]);
+    await expectSavedRequests(["POST /api/projects", `POST ${base}/publish`, `POST ${base}/publish`]);
   },
 };
+
 export const FilesAllowed: Story = {
-  /** 허용 확장자의 실제 multipart file과 파일 제거 UI를 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 목적별 query(?purpose=CONTENT_IMAGE / THUMBNAIL), 동일 이름 다른 숫자 fileId, 서버 DELETE를 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
-    for (const extension of ["pdf", "md", "jpg", "jpeg", "png"]) {
-      await userEvent.upload(getEditorFileInput(canvasElement), new File(["fixture"], `자료.${extension}`, { type: "" }));
-      await waitFor(() => expect(canvas.getByText(`자료.${extension}`)).toBeVisible());
-    }
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "asset"),
+      [
+        createEditorPngFile("같은이름.png"),
+        createEditorPngFile("같은이름.png"),
+        new File(["jpg-bytes"], "발표자료.jpg", { type: "image/jpeg" }),
+      ],
+    );
+    await waitFor(() => expect(canvas.getAllByText("같은이름.png")).toHaveLength(2));
+    await expect(await canvas.findByText("발표자료.jpg")).toBeVisible();
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "thumbnail"),
+      new File(["jpeg-bytes"], "대표이미지.jpeg", { type: "image/jpeg" }),
+    );
+    await waitFor(() => expect(canvas.getByText(/업로드된 대표 이미지 미리보기: 대표이미지\.jpeg/)).toBeVisible());
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue("");
+
     const requests = getEditorRequests();
-    await expect(requests[0].path).toBe("/api/users/me");
-    await expect(requests[1].body).toEqual({ title: "새 프로젝트", description: "" });
-    const uploads = requests.filter(({ path }) => path.endsWith("/files"));
-    await expect(uploads).toHaveLength(5);
-    for (const request of uploads) {
-      await expect(request.method).toBe("POST");
-      await expect(request.contentType).toContain("multipart/form-data; boundary=");
-      await expect(request.body).toMatchObject({ fields: ["file"], file: { size: 7 } });
-    }
     await expect(requests.filter(({ path }) => path === "/api/projects")).toHaveLength(1);
-    await userEvent.click(canvas.getByRole("button", { name: "자료.pdf 제거" }));
-    await expect(canvas.queryByText("자료.pdf")).not.toBeInTheDocument();
+    const uploads = requests.filter(({ path }) => path === `${base}/files`);
+    await expect(uploads.map(({ search }) => search)).toEqual([
+      "?purpose=CONTENT_IMAGE",
+      "?purpose=CONTENT_IMAGE",
+      "?purpose=CONTENT_IMAGE",
+      "?purpose=THUMBNAIL",
+    ]);
+    for (const upload of uploads) {
+      await expect(upload.contentType).toContain("multipart/form-data; boundary=");
+      await expect(upload.body).toMatchObject({ fields: ["file"] });
+    }
+
+    await userEvent.click(canvas.getByRole("button", { name: "같은이름.png (#900) 제거" }));
+    await waitFor(() => expect(canvas.queryByRole("button", { name: "같은이름.png (#900) 제거" })).not.toBeInTheDocument());
+    await expect(canvas.getByRole("button", { name: "같은이름.png (#901) 제거" })).toBeVisible();
+    await expect(getEditorRequests().at(-1)).toMatchObject({
+      method: "DELETE",
+      path: "/api/projects/files/900",
+      search: "",
+    });
   },
 };
+
 export const FileSizeBoundary: Story = {
-  /** 실제 50 MiB File을 multipart로 보내고 1 byte 초과는 요청 전에 거절한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 작은 fixture에 크기 속성만 지정해 100MB(104,857,600B) 통과와 +1 byte 사전 차단을 검증한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
-    await userEvent.upload(getEditorFileInput(canvasElement), new File([new Uint8Array(maxEditorFileBytes)], "경계.pdf", { type: "application/pdf" }));
-    await waitFor(() => expect(canvas.getByText("경계.pdf")).toBeVisible(), { timeout: 20000 });
-    await expect(getEditorRequests().at(-1)?.body).toMatchObject({ file: { size: maxEditorFileBytes, name: "경계.pdf" } });
-    const count = getEditorRequests().length;
-    await userEvent.upload(getEditorFileInput(canvasElement), new File([new Uint8Array(maxEditorFileBytes + 1)], "초과.pdf", { type: "application/pdf" }));
-    await expect(canvas.getByText("초과.pdf은 최대 50MB를 초과했습니다.")).toBeVisible();
-    await expect(getEditorRequests()).toHaveLength(count);
+    const exactBoundaryFile = createEditorPngFile("정확한상한.png");
+    Object.defineProperty(exactBoundaryFile, "size", { value: maxEditorFileBytes });
+    await userEvent.upload(getEditorFileInput(canvasElement, "asset"), exactBoundaryFile);
+    await waitFor(() => expect(canvas.getByText("정확한상한.png")).toBeVisible());
+
+    const countBeforeOverflow = getEditorRequests().length;
+    const overflowFile = createEditorPngFile("상한초과.png");
+    Object.defineProperty(overflowFile, "size", { value: maxEditorFileBytes + 1 });
+    await userEvent.upload(getEditorFileInput(canvasElement, "asset"), overflowFile);
+    await expect(canvas.getByText("상한초과.png은 최대 100MB를 초과했습니다.")).toBeVisible();
+    await expect(getEditorRequests()).toHaveLength(countBeforeOverflow);
   },
 };
+
 export const UnsupportedFiles: Story = {
-  /** accept 필터 우회 가능한 드롭/선택에 대비한 제품 검증을 실제 File 이벤트로 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 비허용 확장자(PDF/TXT/GIF)와 확장자·MIME 불일치를 전송 전에 차단하는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
-    await userEvent.upload(getEditorFileInput(canvasElement), new File(["text"], "자료.txt", { type: "text/plain" }), { applyAccept: false });
-    await expect(canvas.getByText("자료.txt은 지원하지 않는 파일 형식입니다.")).toBeVisible();
-    await userEvent.upload(getEditorFileInput(canvasElement, true), new File(["pdf"], "본문.pdf", { type: "application/pdf" }), { applyAccept: false });
-    await expect(canvas.getByText("본문에는 JPG 또는 PNG 이미지만 삽입할 수 있습니다.")).toBeVisible();
-    await userEvent.upload(getEditorFileInput(canvasElement, true), new File(["gif"], "본문.gif", { type: "image/gif" }), { applyAccept: false });
-    await expect(canvas.getByText("본문.gif은 지원하지 않는 파일 형식입니다.")).toBeVisible();
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "asset"),
+      new File(["pdf"], "문서.pdf", { type: "application/pdf" }),
+      { applyAccept: false },
+    );
+    await expect(canvas.getByText(/문서\.pdf은 지원하지 않는 파일 형식입니다/)).toBeVisible();
+
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "asset"),
+      new File(["not-a-png"], "위장파일.png", { type: "text/plain" }),
+      { applyAccept: false },
+    );
+    await expect(canvas.getByText("위장파일.png의 파일 확장자와 제공된 형식(text/plain)이 일치하지 않습니다.")).toBeVisible();
+
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "inline"),
+      new File(["wrong-mime"], "교차형식.jpg", { type: "image/png" }),
+      { applyAccept: false },
+    );
+    await expect(canvas.getByText("교차형식.jpg의 파일 확장자와 제공된 형식(image/png)이 일치하지 않습니다.")).toBeVisible();
     await expect(getEditorRequests()).toHaveLength(0);
   },
 };
-export const InlineImageKnownLimitation: Story = {
-  parameters: { docs: { description: { story: "legacy ID는 수리 전 이미지 누락 관찰에서 유래한다. 현재는 JPG/JPEG/PNG 업로드 뒤 실제 DOM 이미지와 저장 PATCH.content를 검사한다. PNG는 유효한 96×64 바이트이며 업로드 응답도 같은 바이트를 사용한다. 과거 실패 원문은 보존한다." } } },
-  /** 빈 본문에서 세 허용 확장자를 삽입하고 같은 이미지 Markdown의 저장까지 검증한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+
+export const PartialUploadAndDeleteRetry: Story = {
+  args: { mode: "edit", scenario: "delete-retry" },
+  /** 다중 업로드 중 뒤 파일 사전검사 실패 시 앞 성공 유지와 서버 삭제 실패 후 재시도 성공을 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
-    const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
-    const markdown: string[] = [];
-    for (const extension of ["jpg", "jpeg", "png"]) {
-      await userEvent.click(editor);
-      // Storybook userEvent의 Ctrl+End는 미구현이므로 네이티브 선택 영역을 끝에 둔다.
-      // 실제 키보드 Ctrl+End는 별도 Chromium 수동 회귀에서 검증한다.
-      editor.ownerDocument.getSelection()?.collapse(editor, editor.childNodes.length);
-      await userEvent.click(canvas.getByRole("button", { name: "이미지 삽입" }));
-      const file = extension === "png" ? createEditorPngFile() : new File(["image"], `본문.${extension}`, { type: "image/jpeg" });
-      await userEvent.upload(getEditorFileInput(canvasElement, true), file);
-      const image = await within(editor).findByRole("img", { name: file.name });
-      const url = extension === "png" ? editorPngUrl : "/storybook/project-fixture.svg";
-      await expect(image).toHaveAttribute("src", url);
-      await waitFor(() => expect((image as HTMLImageElement).naturalWidth).toBeGreaterThan(0));
-      await expect(image).toBeVisible();
-      await expect(editor).toHaveFocus();
-      markdown.push(`![${file.name}](${url})`);
-    }
-    const uploads = getEditorRequests().filter(({ path }) => path.endsWith("/files"));
-    await expect(uploads).toHaveLength(3);
-    await expect(uploads[2].body).toMatchObject({ fields: ["file"], file: { name: "본문.png", type: "image/png", size: createEditorPngFile().size, signature: "89504e470d0a1a0a" } });
-    await expect(uploads[2].response).toMatchObject({ data: { fileUrl: editorPngUrl } });
-    const priorImages = Array.from(editor.querySelectorAll("img"));
-    const priorNames = priorImages.map((image) => image.alt);
-    await userEvent.click(editor);
-    editor.ownerDocument.getSelection()?.collapse(editor, 1);
-    await userEvent.click(canvas.getByRole("button", { name: "이미지 삽입" }));
-    await userEvent.upload(getEditorFileInput(canvasElement, true), createEditorPngFile("중간.png"));
-    const middleImage = await within(editor).findByRole("img", { name: "중간.png" });
-    await expect(middleImage).toHaveAttribute("src", editorPngUrl);
-    await waitFor(() => expect((middleImage as HTMLImageElement).naturalWidth).toBe(96));
-    await expect(priorImages.every((image, index) => editor.contains(image) && image.alt === priorNames[index])).toBe(true);
-    await expect(Array.from(editor.querySelectorAll("img"), (image) => image.alt)).toEqual(["본문.jpg", "중간.png", "본문.jpeg", "본문.png"]);
-    markdown.splice(1, 0, `![중간.png](${editorPngUrl})`);
-    await expect(canvas.getByText("본문에 이미지를 삽입했습니다.")).toBeVisible();
-    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "삽입 이미지 저장");
-    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
-    await expectSaved(["GET /api/users/me", "POST /api/projects", `POST ${base}/files`, "GET /api/users/me", `POST ${base}/files`, "GET /api/users/me", `POST ${base}/files`, "GET /api/users/me", `POST ${base}/files`, "GET /api/users/me", `PATCH ${base}`]);
-    await expect(getEditorRequests().at(-1)?.body).toMatchObject({ content: markdown.join("") });
+    await canvas.findByDisplayValue(editorProject.title);
+
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "asset"),
+      [
+        createEditorPngFile("첫번째성공.png"),
+        new File(["bad"], "두번째실패.txt", { type: "text/plain" }),
+      ],
+      { applyAccept: false },
+    );
+    await waitFor(() => expect(canvas.getByText("첫번째성공.png")).toBeVisible());
+    await expect(canvas.getByText(/앞선 1개 파일은 목록에 반영되었습니다/)).toBeVisible();
+
+    const deleteButton = canvas.getByRole("button", { name: `${editorProjectFiles[0].originalName} (#701) 제거` });
+    await userEvent.click(deleteButton);
+    const errorDialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "요청을 처리하지 못했습니다" });
+    await userEvent.click(within(errorDialog).getByRole("button", { name: "확인" }));
+    await expect(canvas.getByText(editorProjectFiles[0].originalName)).toBeVisible();
+
+    await userEvent.click(canvas.getByRole("button", { name: `${editorProjectFiles[0].originalName} (#701) 제거` }));
+    await waitFor(() => expect(canvas.queryByText(editorProjectFiles[0].originalName)).not.toBeInTheDocument());
   },
 };
+
+export const ServerPartialUploadError: Story = {
+  args: { mode: "edit", scenario: "partial-upload-error" },
+  /** 두 유효 PNG 파일 업로드 중 서버에서 두 번째 요청이 실패했을 때 첫 파일은 목록에 유지되고 실패 안내가 표시된다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "asset"),
+      [
+        createEditorPngFile("서버첫번째성공.png"),
+        createEditorPngFile("서버두번째실패.png"),
+      ],
+    );
+
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "요청을 처리하지 못했습니다" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+    await expect(canvas.getByText("서버첫번째성공.png")).toBeVisible();
+    await expect(canvas.queryByText("서버두번째실패.png")).not.toBeInTheDocument();
+    await expect(canvas.getByRole("status")).toHaveTextContent("앞선 1개 파일은 업로드되어 목록에 유지됩니다.");
+    await expect(
+      getEditorRequests().filter(({ method, path }) => method === "POST" && path === `${base}/files`),
+    ).toHaveLength(2);
+  },
+};
+
+export const DeletePendingDuplicateClickDedup: Story = {
+  args: { mode: "edit", scenario: "delete-pending" },
+  /** DELETE 응답 대기 중 같은 파일 삭제 버튼을 중복 클릭해도 DELETE 요청은 정확히 1회만 전송된다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    const deleteButton = await canvas.findByRole("button", {
+      name: `${editorProjectFiles[0].originalName} (#701) 제거`,
+    });
+
+    fireEvent.click(deleteButton);
+    fireEvent.click(deleteButton);
+
+    await waitFor(() =>
+      expect(getEditorRequests().filter(({ method }) => method === "DELETE")).toHaveLength(1),
+    );
+    await expect(deleteButton).toBeDisabled();
+    await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
+    await waitFor(() =>
+      expect(canvas.queryByText(editorProjectFiles[0].originalName)).not.toBeInTheDocument(),
+    );
+    await expect(getEditorRequests().filter(({ method }) => method === "DELETE")).toHaveLength(1);
+  },
+};
+
+export const DeleteNotFoundReloadPreservesInput: Story = {
+  args: { mode: "edit", scenario: "delete-stale-not-found" },
+  /** 다른 탭에서 이미 삭제된 파일로 DELETE 404가 반환될 때 편집 입력을 그대로 유지한 채 목록을 다시 불러와 정리한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const titleInput = await canvas.findByDisplayValue(editorProject.title);
+
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "다른 탭 삭제 후에도 유지할 제목");
+    await userEvent.click(
+      canvas.getByRole("button", { name: `${editorProjectFiles[0].originalName} (#701) 제거` }),
+    );
+
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", {
+      name: "대상을 찾을 수 없습니다",
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "파일 목록 다시 불러오기" }));
+
+    await waitFor(() =>
+      expect(canvas.queryByText(editorProjectFiles[0].originalName)).not.toBeInTheDocument(),
+    );
+    await expect(canvas.getByText(editorProjectFiles[1].originalName)).toBeVisible();
+    await expect(titleInput).toHaveValue("다른 탭 삭제 후에도 유지할 제목");
+    await expect(canvas.getByRole("button", { name: "파일 목록 새로고침" })).toBeEnabled();
+  },
+};
+
+export const InlineImageKnownLimitation: Story = {
+  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 본문 이미지 업로드(?purpose=CONTENT_IMAGE) 시 반환된 5분 임시 fileUrl이 편집 원문이나 저장 payload의 어느 필드에도 유입되지 않는지 검증한다." } } },
+  /** 본문 이미지 업로드 후 임시 fileUrl이 Markdown 본문과 PATCH 다섯 필드에 유입되지 않는지 검증한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
+    await userEvent.click(editor);
+    await userEvent.type(editor, "영구 본문 텍스트만 유지됩니다.");
+    await userEvent.click(canvas.getByRole("button", { name: "이미지 삽입" }));
+    await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("본문첨부.png"));
+    await waitFor(() => expect(canvas.getByText("본문첨부.png")).toBeVisible());
+    await expect(within(editor).queryByRole("img")).not.toBeInTheDocument();
+    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "임시 URL 차단 확인");
+    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
+    await expectSavedRequests([
+      "POST /api/projects",
+      `POST ${base}/files?purpose=CONTENT_IMAGE`,
+      `PATCH ${base}`,
+    ]);
+    await expect(getEditorRequests().at(-1)?.body).toEqual({
+      title: "임시 URL 차단 확인",
+      description: "영구 본문 텍스트만 유지됩니다.",
+      content: "영구 본문 텍스트만 유지됩니다.",
+      thumbnail: "",
+      tags: [],
+    });
+  },
+};
+
 export const UploadPendingKnownLimitation: Story = {
   args: { scenario: "upload-pending" },
-  parameters: { docs: { description: { story: "legacy ID는 수리 전 지연 완료 후 삽입 실패 관찰에서 유래한다. 현재는 업로드 중 disabled와 완료 후 실제 이미지·선택 영역·후속 편집·저장 Markdown을 검사한다." } } },
-  /** 지연 응답 중 편집을 차단하고 DOM commit 후 실제 이미지 삽입과 후속 저장을 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 업로드 대기 중 편집·저장 비활성과 응답 완료 뒤 파일 목록 반영·후속 편집 및 임시 URL 미유입을 검증한다." } } },
+  /** 지연 업로드 중 컨트롤 비활성화와 완료 후 후속 본문 편집·PATCH 저장을 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
     await userEvent.click(editor);
     await userEvent.type(editor, "기존 본문");
     await userEvent.click(canvas.getByRole("button", { name: "이미지 삽입" }));
-    await userEvent.upload(getEditorFileInput(canvasElement, true), createEditorPngFile("대기.png"));
-    await waitFor(() => expect(getEditorRequests()).toHaveLength(3));
+    await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("대기.png"));
+    await waitFor(() => expect(getEditorRequests()).toHaveLength(2));
     await expect(editor).toHaveAttribute("contenteditable", "false");
-    for (const name of ["제목 삽입", "굵게", "기울임", "목록 삽입", "링크 삽입", "이미지 삽입", "파일 선택", "등록하기", "임시 저장"]) {
+    for (const name of ["제목 삽입", "굵게", "기울임", "목록 삽입", "링크 삽입", "이미지 삽입", "파일 선택", "대표 이미지 파일 업로드", "등록하기", "임시 저장"]) {
       await expect(canvas.getByRole("button", { name })).toBeDisabled();
     }
     await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
-    const image = await within(editor).findByRole("img", { name: "대기.png" });
-    await expect(image).toHaveAttribute("src", editorPngUrl);
-    await waitFor(() => expect((image as HTMLImageElement).naturalWidth).toBe(96));
-    await expect(image).toBeVisible();
+    await waitFor(() => expect(canvas.getByText("대기.png")).toBeVisible());
     await expect(editor).toHaveAttribute("contenteditable", "true");
-    await expect(editor).toHaveFocus();
-    await expect(editor).toHaveTextContent("기존 본문");
-    await expect(editor.contains(editor.ownerDocument.getSelection()?.anchorNode ?? null)).toBe(true);
-    await userEvent.keyboard(" 후속 편집");
-    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "지연 이미지 저장");
+    await userEvent.click(editor);
+    await userEvent.type(editor, " 후속 편집");
+    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "지연 업로드 저장");
     await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
-    await expectSaved(["GET /api/users/me", "POST /api/projects", `POST ${base}/files`, "GET /api/users/me", `PATCH ${base}`]);
-    // userEvent는 U+0020을 넣는다. 실제 키 입력의 U+00A0은 별도 Chromium 회귀에서 그대로 검사한다.
-    await expect(getEditorRequests().at(-1)?.body).toMatchObject({ content: `기존 본문![대기.png](${editorPngUrl}) 후속 편집` });
+    await expectSavedRequests([
+      "POST /api/projects",
+      `POST ${base}/files?purpose=CONTENT_IMAGE`,
+      `PATCH ${base}`,
+    ]);
+    await expect(getEditorRequests().at(-1)?.body).toEqual({
+      title: "지연 업로드 저장",
+      description: "기존 본문 후속 편집",
+      content: "기존 본문 후속 편집",
+      thumbnail: "",
+      tags: [],
+    });
   },
 };
+
 export const UploadError: Story = {
   args: { scenario: "upload-error" },
-  /** 업로드 실패 Dialog 뒤 실제 파일 목록은 비어 있고 저장 버튼이 복구되는지 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
+  /** 업로드 서버 실패 후 파일 목록은 비어 있고 초안 ID를 유지한 채 재시도 가능한지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
-    await userEvent.upload(getEditorFileInput(canvasElement), new File(["pdf"], "실패.pdf", { type: "application/pdf" }));
+    await userEvent.upload(getEditorFileInput(canvasElement, "asset"), createEditorPngFile("실패.png"));
     const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "요청을 처리하지 못했습니다" });
     await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
     await expect(canvas.getByText("아직 업로드된 파일이 없습니다.")).toBeVisible();
     await expect(canvas.getByRole("button", { name: "등록하기" })).toBeEnabled();
     resetEditorSession("retry");
-    const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
-    await userEvent.click(editor);
-    await userEvent.type(editor, "재시도 본문");
-    await userEvent.upload(getEditorFileInput(canvasElement, true), createEditorPngFile("재시도.png"));
+    await userEvent.upload(getEditorFileInput(canvasElement, "asset"), createEditorPngFile("재시도.png"));
     const retryDialog = await within(canvasElement.ownerDocument.body).findByRole("dialog");
     await userEvent.click(within(retryDialog).getByRole("button", { name: "확인" }));
-    await expect(within(editor).queryByRole("img")).not.toBeInTheDocument();
-    await expect(editor).toHaveTextContent("재시도 본문");
-    await userEvent.upload(getEditorFileInput(canvasElement, true), createEditorPngFile("재시도.png"));
-    const image = await within(editor).findByRole("img", { name: "재시도.png" });
-    await waitFor(() => expect((image as HTMLImageElement).naturalWidth).toBe(96));
-    await expect(image).toBeVisible();
-    await expect(editor).toHaveTextContent("재시도 본문");
+    await userEvent.upload(getEditorFileInput(canvasElement, "asset"), createEditorPngFile("재시도.png"));
+    await waitFor(() => expect(canvas.getByText("재시도.png")).toBeVisible());
     await expect(getEditorRequests().filter(({ path }) => path.endsWith("/files"))).toHaveLength(2);
   },
 };
+
+export const EditFilesLoadErrorAndRetry: Story = {
+  args: { mode: "edit", scenario: "files-load-error-retry" },
+  /** 파일 목록 조회 실패가 빈 목록으로 위장되지 않고 명시적 재조회 버튼으로 복구되는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await expect(await canvas.findByText("파일 목록을 불러오지 못했습니다")).toBeVisible();
+    await expect(canvas.queryByText("아직 업로드된 파일이 없습니다.")).not.toBeInTheDocument();
+    await userEvent.click(canvas.getByRole("button", { name: "파일 목록 다시 불러오기" }));
+    await waitFor(() => expect(canvas.getByText(editorProjectFiles[0].originalName)).toBeVisible());
+    await expect(canvas.getByText(editorProjectFiles[1].originalName)).toBeVisible();
+  },
+};
+
+export const EditFilesUnauthorizedLoginRecovery: Story = {
+  args: { mode: "edit", scenario: "files-load-unauthorized" },
+  /** 브라우저 파일 목록 조회에서 401 UNAUTHORIZED가 반환되면 현재 편집 경로를 유지하는 로그인하기 동작을 제공한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await expect(await canvas.findByText("로그인이 만료되어 파일 목록을 불러오지 못했습니다")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "로그인하기" }));
+    await expect(getRouter().push).toHaveBeenCalledWith(`/login?next=%2Fprojects%2F${editorProjectId}%2Fedit`);
+  },
+};
+
+export const EditFilesForbiddenGuidanceAndRetry: Story = {
+  args: { mode: "edit", scenario: "files-load-forbidden-retry" },
+  /** 파일 목록 조회 403 PROJECT_FORBIDDEN에서 OWNER 권한 전용 안내를 표시하고 재조회로 복구한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await expect(await canvas.findByText("프로젝트 소유자(OWNER)만 파일 목록을 관리할 수 있습니다")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "파일 목록 다시 불러오기" }));
+    await waitFor(() => expect(canvas.getByText(editorProjectFiles[0].originalName)).toBeVisible());
+  },
+};
+
+export const EditFilesNotFoundGuidanceAndRetry: Story = {
+  args: { mode: "edit", scenario: "files-load-not-found-retry" },
+  /** 파일 목록 조회 404 PROJECT_NOT_FOUND에서 대상 부재 전용 안내를 표시하고 재조회로 복구한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await expect(await canvas.findByText("프로젝트 또는 파일 대상을 찾을 수 없습니다")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "파일 목록 다시 불러오기" }));
+    await waitFor(() => expect(canvas.getByText(editorProjectFiles[0].originalName)).toBeVisible());
+  },
+};
+
+export const EditFilesUnverifiedSaveDeferredUntilReload: Story = {
+  args: { mode: "edit", scenario: "files-unverified-opaque-ephemeral" },
+  /** 파일 목록 조회 실패 중에는 사용자 입력을 유지한 채 전체 PATCH를 보류(0회)하고, 재조회 복구 후 임시 URL 검증을 수행한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const body = within(canvasElement.ownerDocument.body);
+    const titleInput = await canvas.findByDisplayValue(editorProject.title);
+    await expect(await canvas.findByText("파일 목록을 불러오지 못했습니다")).toBeVisible();
+
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "파일 목록 확인 전 입력 보존 제목");
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+
+    const deferDialog = await body.findByRole("dialog", { name: "파일 목록을 먼저 확인해주세요" });
+    await expect(titleInput).toHaveValue("파일 목록 확인 전 입력 보존 제목");
+    await expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(0);
+    await userEvent.click(within(deferDialog).getByRole("button", { name: "확인" }));
+
+    // 재조회 성공 후에는 패턴이 없던 임시 파일 URL도 등록되어 정리 전 저장을 차단하고, 정리 후 정상 PATCH를 보낸다.
+    await userEvent.click(canvas.getByRole("button", { name: "파일 목록 다시 불러오기" }));
+    await waitFor(() => expect(canvas.getByText("내부임시.png")).toBeVisible());
+
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    await expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(0);
+    await expect(canvas.getByRole("status")).toHaveTextContent("임시 이미지·파일 URL");
+
+    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
+    const rawEditor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
+    await userEvent.clear(rawEditor);
+    await userEvent.type(rawEditor, "임시 주소를 제거한 영구 본문입니다.");
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+
+    await waitFor(() =>
+      expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(1),
+    );
+    await expect(getEditorRequests().at(-1)?.body).toMatchObject({
+      title: "파일 목록 확인 전 입력 보존 제목",
+      content: "임시 주소를 제거한 영구 본문입니다.",
+    });
+  },
+};
+
+export const EditRawModeMixedLineEndingsSaved: Story = {
+  args: { mode: "edit", scenario: "mixed-line-endings-content" },
+  /** Markdown 원문 편집 모드에서 마지막 줄만 수정해 저장해도 변경하지 않은 줄의 CRLF와 LF 구분자가 PATCH 본문에 그대로 보존된다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await canvas.findByText("셋째 줄 마지막 문단");
+
+    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
+    const rawTextarea = canvas.getByRole("textbox", { name: "프로젝트 본문" }) as HTMLTextAreaElement;
+    await userEvent.click(rawTextarea);
+    rawTextarea.setSelectionRange(rawTextarea.value.length, rawTextarea.value.length);
+    await userEvent.keyboard(" 원문보강");
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+
+    await expectSavedRequests([...editInitSequence, `PATCH ${base}`]);
+    await expect(getEditorRequests().at(-1)?.body).toEqual({
+      title: editorProject.title,
+      description: editorProject.description,
+      content: "첫 줄 CRLF\r\n둘째 줄 LF\n셋째 줄 마지막 문단 원문보강",
+      thumbnail: permanentThumbnailFixture,
+      tags: editorProject.tags,
+    });
+  },
+};
+
+export const EditContentWhitespacePreserved: Story = {
+  args: { mode: "edit", scenario: "whitespace-content" },
+  /** 본문 일부를 수정하고 저장할 때 변경하지 않은 줄의 두 칸 줄바꿈·들여쓰기·연속 개행이 전송 JSON에 그대로 보존된다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    const lastParagraph = await canvas.findByText("세 줄 개행 뒤 마지막 문단");
+
+    const range = document.createRange();
+    range.selectNodeContents(lastParagraph);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    await userEvent.keyboard(" 보강");
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    await expectSavedRequests([...editInitSequence, `PATCH ${base}`]);
+    await expect(getEditorRequests().at(-1)?.body).toEqual({
+      title: editorProject.title,
+      description: editorProject.description,
+      content: "첫 줄 두 칸 줄바꿈  \n    네 칸 들여쓰기 코드\n\n\n세 줄 개행 뒤 마지막 문단 보강",
+      thumbnail: permanentThumbnailFixture,
+      tags: editorProject.tags,
+    });
+  },
+};
+
+export const UnknownForbiddenPublishNoVerify: Story = {
+  args: { scenario: "unknown-forbidden" },
+  /** 코드가 없는 알 수 없는 403에서는 발행이어도 학교 이메일 인증 CTA를 띄우지 않는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    await fillEditorForPublish(canvasElement);
+    await userEvent.click(within(canvasElement).getByRole("button", { name: "등록하기" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", { name: "요청 권한을 확인해주세요" });
+    await expect(within(dialog).queryByRole("button", { name: /인증/ })).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+    await expect(getRouter().push).not.toHaveBeenCalled();
+  },
+};
+
+export const ConcurrentDropSingleDraft: Story = {
+  args: { scenario: "upload-pending" },
+  /** 연속 드롭이 발생해도 동기 잠금으로 중복 초안 생성을 막고 단일 프로젝트 ID만 유지한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const dropText = await canvas.findByText("클릭하거나 파일을 드래그하세요");
+    const dropZone = dropText.closest("div");
+    if (!dropZone) throw new Error("드롭 영역을 찾지 못했습니다.");
+
+    const firstDropFile = createEditorPngFile("첫드롭.png");
+    const secondDropFile = createEditorPngFile("연속두번째드롭.png");
+    const firstDropEvent = createEvent.drop(dropZone);
+    Object.defineProperty(firstDropEvent, "dataTransfer", {
+      value: { files: [firstDropFile] },
+    });
+    const secondDropEvent = createEvent.drop(dropZone);
+    Object.defineProperty(secondDropEvent, "dataTransfer", {
+      value: { files: [secondDropFile] },
+    });
+    await fireEvent(dropZone, firstDropEvent);
+    await fireEvent(dropZone, secondDropEvent);
+
+    await waitFor(() => expect(getEditorRequests()).toHaveLength(2));
+    await expect(getEditorRequests().filter(({ method, path }) => method === "POST" && path === "/api/projects")).toHaveLength(1);
+    await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
+    await waitFor(() => expect(canvas.getByText("첫드롭.png")).toBeVisible());
+    await expect(canvas.queryByText("연속두번째드롭.png")).not.toBeInTheDocument();
+    await expect(getEditorRequests().filter(({ method, path }) => method === "POST" && path === "/api/projects")).toHaveLength(1);
+  },
+};
+
+export const LegacyValidTagsPreserved: Story = {
+  args: { mode: "edit", scenario: "legacy-tags-preserved" },
+  /** 제목만 수정했을 때 기존 유효 태그(#기호·중복 포함)를 조용히 변형하거나 삭제하지 않고 그대로 전송한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const titleInput = await canvas.findByDisplayValue(editorProject.title);
+    await userEvent.clear(titleInput);
+    await userEvent.type(titleInput, "기존 태그 원문 보존 확인");
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    await expectSavedRequests([...editInitSequence, `PATCH ${base}`]);
+    await expect(getEditorRequests().at(-1)?.body).toEqual({
+      title: "기존 태그 원문 보존 확인",
+      description: editorProject.description,
+      content: editorProject.content,
+      thumbnail: permanentThumbnailFixture,
+      tags: ["#design", "UX", "design"],
+    });
+  },
+};
+
+export const InvalidExistingTagGuided: Story = {
+  args: { mode: "edit", scenario: "legacy-tags-invalid" },
+  /** 앞뒤 공백이 포함된 계약 위반 기존 태그는 조용히 수정하지 않고 태그 필드에서 정리를 안내한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    const countBeforeSave = getEditorRequests().length;
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    await expect(canvas.getByLabelText("새 태그 입력")).toHaveAttribute("aria-invalid", "true");
+    await expect(canvas.getByRole("status")).toHaveTextContent("앞뒤 공백이 포함된 태그가 있습니다.");
+    await expect(getEditorRequests()).toHaveLength(countBeforeSave);
+    await userEvent.click(canvas.getByRole("button", { name: /planning\s+태그 삭제/ }));
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    await expectSavedRequests([...editInitSequence, `PATCH ${base}`]);
+    await expect(getEditorRequests().at(-1)?.body).toMatchObject({ tags: ["UX"] });
+  },
+};
+
 export const Reset: Story = {
-  /** 자동 입력은 고정 사례에만 두고 reset 뒤 입력·파일·요청이 초기화되는지 확인한다. */
-  async play({ canvasElement }) { if (isEditorDocsEmbed(canvasElement)) return;
-    const canvas = within(canvasElement); await fillEditor(canvasElement);
+  /** 시나리오 초기화 후 입력·파일·요청·라우터 호출이 모두 비워지는지 확인한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await fillEditorForPublish(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: "시나리오 초기화" }));
     await expect(canvas.getByLabelText("프로젝트 제목")).toHaveValue("");
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue("");
     await expect(canvas.getByRole("textbox", { name: "프로젝트 본문" })).toHaveTextContent("");
     await expect(getEditorRequests()).toHaveLength(0);
     await expect(getRouter().push).not.toHaveBeenCalled();
   },
 };
-

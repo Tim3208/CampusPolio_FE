@@ -1,3 +1,5 @@
+import "../model/register-mock-contract"
+
 import { apiRequest, type ApiRequestInit } from "@/shared/api"
 
 import type { HomeData } from "../model/types"

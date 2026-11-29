@@ -9,11 +9,19 @@
     "start": "next start",
     "lint": "eslint",
     "test:analytics": "node --test tests/analytics/*.test.mts",
+    "test:contract": "node --test tests/contract/*.test.mts",
     "storybook": "node .storybook/run.mjs dev",
     "build-storybook": "node .storybook/run.mjs build",
     "test:storybook": "node .storybook/run.mjs test",
     "test:visual": "node .storybook/run.mjs visual",
-    "test:visual:update": "node .storybook/run.mjs visual-update"
+    "test:visual:update": "node .storybook/run.mjs visual-update",
+    "pr:meta": "node scripts/pr-evidence/collect-meta.mts",
+    "pr:draft-prompt": "node scripts/pr-evidence/build-pr-prompt.mts",
+    "pr:apply-body": "node scripts/pr-evidence/apply-pr-body.mts",
+    "pr:audit": "node scripts/pr-evidence/run-audit.mts",
+    "pr:capture": "node scripts/pr-evidence/capture-ui.mts",
+    "pr:evidence:upload": "node scripts/pr-evidence/upload-evidence.mts",
+    "pr:evidence:prune": "node scripts/pr-evidence/prune-evidence.mts"
   },
   "dependencies": {
     "@sentry/nextjs": "11.11.0",

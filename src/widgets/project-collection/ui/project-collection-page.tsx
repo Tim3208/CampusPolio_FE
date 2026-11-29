@@ -30,7 +30,10 @@ import { Button } from "@/shared/ui/button";
 import { ProjectCard } from "./project-card";
 import { ProjectListItem } from "./project-list-item";
 
+export type ProjectCollectionErrorKind = "page-range" | "general";
+
 type Props = {
+  errorKind?: ProjectCollectionErrorKind;
   errorMessage?: string;
   projectsPage: ProjectSearchPage;
   query: ProjectSearchQuery;
@@ -44,6 +47,7 @@ export function ProjectCollectionPage(props: Props) {
 
 /** 기존 조회 결과와 URL 검색·태그·정렬·보기·페이지 이동을 화면에 연결한다. */
 function ProjectCollectionContent({
+  errorKind,
   errorMessage,
   projectsPage,
   query,
@@ -51,6 +55,7 @@ function ProjectCollectionContent({
 }: Props) {
   const router = useRouter();
   const page = projectsPage.page;
+  const isPageRangeError = errorKind === "page-range";
   return (
     <main className="min-h-screen bg-[#F5F8FB] text-gray-01">
       <div className="mx-auto grid max-w-[1440px] gap-8 px-4 pt-7 md:px-8 md:pt-10 lg:grid-cols-[200px_minmax(0,1fr)] lg:px-10 xl:grid-cols-[224px_minmax(0,1fr)] xl:gap-11 xl:px-12 xl:pt-11">
@@ -179,20 +184,38 @@ function ProjectCollectionContent({
             <CollectionNotice
               error
               title="프로젝트 목록을 불러오지 못했어요"
-              message="네트워크 상태를 확인하고 다시 시도해 주세요."
+              message={
+                isPageRangeError
+                  ? errorMessage
+                  : "네트워크 상태를 확인하고 다시 시도해 주세요."
+              }
             >
-              <Button
-                size="xl"
-                className="bg-main-10 text-white hover:bg-main-11 md:h-10"
-                onClick={() => router.refresh()}
-              >
-                <RotateCw
-                  className="size-[18px]"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                다시 시도
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <Button
+                  size="xl"
+                  className="bg-main-10 text-white hover:bg-main-11 md:h-10"
+                  onClick={() => router.refresh()}
+                >
+                  <RotateCw
+                    className="size-[18px]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  다시 시도
+                </Button>
+                {(isPageRangeError || Boolean(query.page && query.page > 0)) && (
+                  <Button
+                    asChild
+                    size="xl"
+                    variant="outline"
+                    className="border-[#CBD6E2] bg-[#FDFEFF] text-gray-03 md:h-10"
+                  >
+                    <Link href={getProjectsHref({ ...query, page: 0 }, viewMode)}>
+                      첫 페이지로 복구
+                    </Link>
+                  </Button>
+                )}
+              </div>
             </CollectionNotice>
           ) : projectsPage.content.length ? (
             <>

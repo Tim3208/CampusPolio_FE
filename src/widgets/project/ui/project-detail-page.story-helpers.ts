@@ -30,7 +30,7 @@ function cleanupDetailReview() {
 export function detailReviewHandlers(scenario: DetailReviewScenario = "success") {
   return [
     http.get(missingDetailImage, /** 실패 이미지의 실제 HTTP 오류를 재현한다. */ () => new HttpResponse(null, { status: 404 })),
-    http.post("/api/projects/4205/review", /** wire 요청을 기록하고 현재 시나리오 응답을 반환한다. */ async ({ request }) => {
+    http.post(/\/api\/projects\/[^/]+\/review$/, /** 프로젝트 ID와 무관하게 모든 리뷰 wire 요청을 기록하고 현재 시나리오 응답을 반환한다. */ async ({ request }) => {
       const current = generation;
       const url = new URL(request.url);
       const body = await request.text();

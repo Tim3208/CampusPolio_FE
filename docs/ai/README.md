@@ -4,6 +4,8 @@
 
 ## 백엔드 리워크 API 교체
 
+[백엔드 1차 변경 FE 구현·검증 계획](backend-phase1-fe-plan.md)은 2026-11-30 기준 개발 인계 및 구현·검증 기록 문서다. 1차 회신과 현재 코드의 파일별 차이, 구현 순서, Mock·Storybook·실서버별 완료 조건과 함께 1-6단계 로컬 코드·계약(5건)·Mock·Storybook(31파일 345스토리, 시각 12화면)·외부 rewrite 대용량(11MiB/100MiB) 전송 구현·검증 결과를 기록했다. 실서버 통합 검증과 영구 파일 참조·상세 권한 필드 등 후속 회신 항목은 분리해 보류한다.
+
 [API 교체 TODO](backend-rework-todo.md)는 2026-11-10 팀 최종 정책과 수신 OpenAPI를 대조한 FE 작업 목록이다. P0~P2와 `FE 선행`·`BE 선합의`를 표시하고 2026-11-09 수신 명세 비교를 기록으로 보존한다. [유저 플로우 안내](user-flow-guide.md)에서 화면의 작업 ID 검색 방법을 확인할 수 있다.
 
 [Claude 검수 기록](backend-rework-review.md)에 Opus 5.5 high의 P1 보완·권고 반영과 최종 재검수 PASS, 문서 검증 범위와 남은 한계를 기록했다.
@@ -93,3 +95,7 @@
 ## 학교 이메일 인증 상태와 복구
 
 [학교 이메일 인증 기록](school-email-verification.md)은 동작별 진행 표시·중복 요청 차단·사용자 GET 복구·입력/상태 접근성·28개 인증 스토리·API 차이를 기록한다. 2026-11-02 자체 정상 설치에서 전체 29파일·297/297 기능, 접근성 실행 설정 error218/todo79, 타입·전체 린트·정적 Storybook·기본 Turbopack build와 개발/HTTP 정적 인증66화면을 확인했다. 기존 미리보기의 모바일/낮은 높이 24조합과 비동기 초점 재관찰은 [미리보기 기록](portfolio-preview-accessibility.md)에 이어 적었다. 과거 검사·실패·미검증은 보존하며 실제 서버 성공과 최종 독립 QA·Claude 문서/Wiki 검수·finish·동기화·원본 전달은 별도다.
+
+## Draft PR 작업 및 검수 체계 (`Tim3208` 전용)
+
+[Draft PR 작업 안내](draft-pr-workflow.md)는 `Tim3208` 본인 작업을 feature 브랜치 → Draft PR → 사용자 검수 후 병합 흐름으로 운영하기 위한 기준이다. 3티어 차등 증빙(경량/로직·API·설정/UI), Gemini 4 Neon 본문 전담과 음슴체 간결체, Public 저장소 보안 기준, 위험 경로 독립 Diff 감사, `pr-evidence` 브랜치 보관·자동 정리(14일/30개)를 정의한다. 실행 명령과 옵션은 [PR 증빙 도구 안내](../../scripts/pr-evidence/README.md), 자동 정리 워크플로우는 [pr-evidence-prune.yml](../../.github/workflows/pr-evidence-prune.yml)에 둔다. 첫 Draft PR에서의 원격 `pr-evidence` 생성과 PR 종료 시 Actions 원격 정리는 적용 후 확인 대상이다.

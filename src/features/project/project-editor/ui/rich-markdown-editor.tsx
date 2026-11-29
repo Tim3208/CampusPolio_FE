@@ -1,14 +1,26 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import {
   Bold,
+  Code2,
   Heading2,
   ImagePlus,
   Italic,
   LinkIcon,
   List,
 } from "lucide-react";
+
+import {
+  reconcileRawTextareaLineEndings,
+  splitMarkdownLinesWithSeparators,
+} from "../lib/raw-markdown-line-endings";
 
 type RichMarkdownEditorProps = {
   id?: string;
@@ -23,7 +35,7 @@ export type RichMarkdownEditorHandle = {
 };
 
 /**
- * HTML에 삽입할 문자열을 안전하게 이스케이프한다.
+ * HTML 텍스트 및 속성 값에 안전하게 삽입되도록 특수문자를 이스케이프한다.
  * @param value 이스케이프할 원본 문자열
  * @returns HTML 이스케이프된 문자열
  */
@@ -36,7 +48,21 @@ function escapeHtml(value: string) {
 }
 
 /**
- * Markdown 인라인 문법을 contenteditable용 HTML로 변환한다.
+ * contenteditable에서 브라우저가 연속 스페이스에 주입한 non-breaking space를 일반 공백으로 복원한다.
+ * @param text 직렬화할 텍스트
+ * @param preserveOriginalNbsp 원본 줄에 실제로 `\u00a0`가 있었는지 여부
+ * @returns 공백이 보존된 문자열
+ */
+function normalizeEditableSpaces(text: string, preserveOriginalNbsp = false) {
+  if (preserveOriginalNbsp) {
+    return text;
+  }
+
+  return text.replace(/\u00a0/g, " ");
+}
+
+/**
+ * Markdown 인라인 문법을 contenteditable용 HTML로 변환하되 선행·후행 공백을 그대로 유지한다.
  * @param markdown Markdown 인라인 문자열
  * @returns 렌더링 가능한 HTML 문자열
  */
@@ -51,18 +77,27 @@ function renderInlineMarkdown(markdown: string) {
     .replace(/_([^_]+)_/g, "<em>$1</em>");
 }
 
+type SerializedLineEntry = {
+  text: string;
+  sep?: "\r\n" | "\n";
+};
+
 /**
- * Markdown 블록 문자열을 contenteditable용 HTML로 변환한다.
- * @param markdown Markdown 문자열
+ * Markdown 원문을 줄 단위 공백·연속 빈 줄·줄별 구분자·원본 스냅샷을 유지하는 contenteditable HTML로 변환한다.
+ * @param markdown Markdown 원문 문자열
  * @returns 렌더링 가능한 HTML 문자열
  */
 function markdownToHtml(markdown: string) {
-  const lines = markdown.split(/\r?\n/);
+  if (!markdown) {
+    return "";
+  }
+
+  const lineTokens = splitMarkdownLinesWithSeparators(markdown);
   const html: string[] = [];
   let listItems: string[] = [];
 
   /**
-   * 누적된 목록 항목을 HTML 목록으로 비운다.
+   * 누적된 목록 항목들을 하나의 `<ul>` 요소로 출력한다.
    */
   function flushList() {
     if (listItems.length === 0) {
@@ -73,25 +108,41 @@ function markdownToHtml(markdown: string) {
     listItems = [];
   }
 
-  for (const line of lines) {
+  for (const { line, sep } of lineTokens) {
+    const escapedRawLine = escapeHtml(line);
+    const sepAttr =
+      sep === "\r\n"
+        ? ' data-line-sep="crlf"'
+        : sep === "\n"
+          ? ' data-line-sep="lf"'
+          : "";
+
     if (line.startsWith("- ")) {
-      listItems.push(`<li>${renderInlineMarkdown(line.slice(2))}</li>`);
+      listItems.push(
+        `<li data-raw-line="${escapedRawLine}"${sepAttr}>${renderInlineMarkdown(line.slice(2))}</li>`,
+      );
       continue;
     }
 
     flushList();
 
     if (line.startsWith("## ")) {
-      html.push(`<h2>${renderInlineMarkdown(line.slice(3))}</h2>`);
+      html.push(
+        `<h2 data-raw-line="${escapedRawLine}"${sepAttr}>${renderInlineMarkdown(line.slice(3))}</h2>`,
+      );
       continue;
     }
 
-    if (!line.trim()) {
-      html.push("<p><br /></p>");
+    if (line.length === 0) {
+      html.push(
+        `<p data-blank-line="true" data-raw-line=""${sepAttr}><br /></p>`,
+      );
       continue;
     }
 
-    html.push(`<p>${renderInlineMarkdown(line)}</p>`);
+    html.push(
+      `<p data-raw-line="${escapedRawLine}"${sepAttr}>${renderInlineMarkdown(line)}</p>`,
+    );
   }
 
   flushList();
@@ -100,30 +151,39 @@ function markdownToHtml(markdown: string) {
 }
 
 /**
- * Markdown 저장 전에 과도한 공백을 정리한다.
- * @param markdown 정리할 Markdown 문자열
- * @returns 저장 가능한 Markdown 문자열
+ * 인라인 DOM 노드를 앞뒤 공백 손실 없이 Markdown 조각으로 직렬화한다.
+ * @param node 직렬화할 인라인 DOM 노드
+ * @param preserveOriginalNbsp 원본에 `\u00a0`가 있었는지 여부
+ * @returns 인라인 Markdown 문자열
  */
-function normalizeMarkdown(markdown: string) {
-  return markdown.replace(/\n{3,}/g, "\n\n").trim();
-}
-
-/**
- * DOM 노드를 Markdown 문자열로 직렬화한다.
- * @param node 직렬화할 DOM 노드
- * @returns Markdown 문자열
- */
-function nodeToMarkdown(node: Node): string {
+function inlineNodeToMarkdown(
+  node: Node,
+  preserveOriginalNbsp = false,
+): string {
   if (node.nodeType === Node.TEXT_NODE) {
-    return node.textContent ?? "";
+    return normalizeEditableSpaces(
+      node.textContent ?? "",
+      preserveOriginalNbsp,
+    );
   }
 
   if (!(node instanceof HTMLElement)) {
     return "";
   }
 
-  const childMarkdown = Array.from(node.childNodes).map(nodeToMarkdown).join("");
   const tagName = node.tagName.toLowerCase();
+
+  if (tagName === "br") {
+    return "\n";
+  }
+
+  if (tagName === "img") {
+    return `![${node.getAttribute("alt") ?? ""}](${node.getAttribute("src") ?? ""})`;
+  }
+
+  const childMarkdown = Array.from(node.childNodes)
+    .map((child) => inlineNodeToMarkdown(child, preserveOriginalNbsp))
+    .join("");
 
   if (tagName === "strong" || tagName === "b") {
     return `**${childMarkdown}**`;
@@ -137,38 +197,251 @@ function nodeToMarkdown(node: Node): string {
     return `[${childMarkdown}](${node.getAttribute("href") ?? ""})`;
   }
 
-  if (tagName === "img") {
-    return `![${node.getAttribute("alt") ?? ""}](${node.getAttribute("src") ?? ""})`;
-  }
-
-  if (tagName === "li") {
-    return `- ${childMarkdown.trim()}`;
-  }
-
-  if (tagName === "ul") {
-    return `${Array.from(node.children).map(nodeToMarkdown).join("\n")}\n\n`;
-  }
-
-  if (tagName === "h2") {
-    return `## ${childMarkdown.trim()}\n\n`;
-  }
-
-  if (tagName === "div" || tagName === "p") {
-    return `${childMarkdown.trim()}\n\n`;
-  }
-
   return childMarkdown;
 }
 
 /**
- * contenteditable HTML을 Markdown 문자열로 변환한다.
- * @param element 편집기 루트 요소
- * @returns Markdown 문자열
+ * 블록 요소가 빈 줄 표시용 단독 `<br>`만 담고 있는지 확인한다.
+ * @param element 검사할 블록 요소
+ * @returns 빈 줄 블록 여부
  */
-function editorToMarkdown(element: HTMLElement) {
-  return normalizeMarkdown(
-    Array.from(element.childNodes).map(nodeToMarkdown).join(""),
-  );
+function isBlankPlaceholderBlock(element: HTMLElement): boolean {
+  if (element.childNodes.length === 0) {
+    return true;
+  }
+
+  if (
+    element.childNodes.length === 1 &&
+    element.firstChild instanceof HTMLElement &&
+    element.firstChild.tagName.toLowerCase() === "br"
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * 블록 자식 노드 목록을 앞뒤 공백 손실 없이 인라인 Markdown으로 직렬화한다.
+ * 브라우저가 블록 말미에 줄 높이 유지용으로 붙이는 단독 `<br>`은 불필요한 개행으로 중복 직렬화하지 않는다.
+ * @param childNodes 블록 내부 자식 노드 목록
+ * @param preserveOriginalNbsp 원본에 `\u00a0`가 있었는지 여부
+ * @returns 직렬화된 인라인 Markdown 문자열
+ */
+function serializeBlockInlineChildren(
+  childNodes: NodeListOf<ChildNode>,
+  preserveOriginalNbsp = false,
+): string {
+  const nodes = Array.from(childNodes);
+
+  if (nodes.length > 1) {
+    const last = nodes[nodes.length - 1];
+    const prev = nodes[nodes.length - 2];
+    const isLastBr =
+      last instanceof HTMLElement && last.tagName.toLowerCase() === "br";
+    const isPrevBr =
+      prev instanceof HTMLElement && prev.tagName.toLowerCase() === "br";
+
+    if (isLastBr && !isPrevBr) {
+      nodes.pop();
+    }
+  }
+
+  return nodes
+    .map((child) => inlineNodeToMarkdown(child, preserveOriginalNbsp))
+    .join("");
+}
+
+/**
+ * 단일 리프 블록 요소(`p`, `div`, `h2`, `li`)를 줄 단위 Markdown 문자열로 직렬화한다.
+ * 초기 렌더링 이후 변경되지 않은 블록은 `data-raw-line` 원문을 그대로 복원한다.
+ * @param block 직렬화할 블록 요소
+ * @param ignoreBaseline 초기 기준선 계산 중인지 여부
+ * @returns 해당 블록의 Markdown 줄 문자열
+ */
+function serializeBlockElement(
+  block: HTMLElement,
+  ignoreBaseline = false,
+): string {
+  const rawLine = block.dataset.rawLine;
+  const baselineMd = block.dataset.baselineMd;
+  const preserveNbsp = typeof rawLine === "string" && rawLine.includes("\u00a0");
+  const tagName = block.tagName.toLowerCase();
+
+  let currentSerialized: string;
+
+  if (isBlankPlaceholderBlock(block)) {
+    currentSerialized = tagName === "h2" ? "## " : tagName === "li" ? "- " : "";
+  } else {
+    const inlineContent = serializeBlockInlineChildren(
+      block.childNodes,
+      preserveNbsp,
+    );
+
+    if (tagName === "h2") {
+      currentSerialized = `## ${inlineContent}`;
+    } else if (tagName === "li") {
+      currentSerialized = `- ${inlineContent}`;
+    } else {
+      currentSerialized = inlineContent;
+    }
+  }
+
+  if (
+    !ignoreBaseline &&
+    rawLine !== undefined &&
+    baselineMd !== undefined &&
+    currentSerialized === baselineMd
+  ) {
+    return rawLine;
+  }
+
+  return currentSerialized;
+}
+
+/**
+ * 초기 HTML 주입 직후 각 리프 블록의 기준 직렬화 값을 기록해 미수정 블록의 원문 보존에 사용한다.
+ * @param root 편집기 루트 요소
+ */
+function stampEditorBaselines(root: HTMLElement) {
+  for (const block of root.querySelectorAll<HTMLElement>("p, h2, li")) {
+    if (block.querySelector("ul, ol, li, p, div, h2") === null) {
+      block.dataset.baselineMd = serializeBlockElement(block, true);
+    }
+  }
+}
+
+/**
+ * 블록 요소에 저장된 원본 줄 끝 구분자 속성을 읽는다.
+ * @param block 검사할 블록 요소
+ * @returns 기록된 줄바꿈 구분자 또는 미기록 시 undefined
+ */
+function readBlockLineSeparator(block: HTMLElement): "\r\n" | "\n" | undefined {
+  if (block.dataset.lineSep === "crlf") {
+    return "\r\n";
+  }
+
+  if (block.dataset.lineSep === "lf") {
+    return "\n";
+  }
+
+  return undefined;
+}
+
+/**
+ * 컨테이너 내부의 블록(`ul`, `ol`, `li`, `p`, `div`, `h2`)과 최상위 인라인 노드를 재귀 순회하여
+ * 브라우저 `execCommand`가 `<p><ul><li>...</li></ul></p>` 같은 중첩 블록을 만들더라도 줄별 구분자와 함께 수집한다.
+ * @param container 순회할 부모 요소
+ * @param entries 누적할 줄·구분자 배열
+ * @param inheritedSep 상위 블록에서 물려받은 줄바꿈 구분자
+ */
+function collectMarkdownLines(
+  container: HTMLElement,
+  entries: SerializedLineEntry[],
+  inheritedSep?: "\r\n" | "\n",
+) {
+  let pendingInlineBuffer = "";
+
+  /**
+   * 블록 바깥에 직접 놓인 인라인 노드 묶음을 한 줄로 밀어 넣는다.
+   * @param explicitSep 명시적 줄바꿈 구분자
+   */
+  function flushInlineBuffer(explicitSep?: "\r\n" | "\n") {
+    if (pendingInlineBuffer.length > 0) {
+      entries.push({
+        sep: explicitSep ?? inheritedSep,
+        text: pendingInlineBuffer,
+      });
+      pendingInlineBuffer = "";
+    }
+  }
+
+  for (const child of Array.from(container.childNodes)) {
+    if (child instanceof HTMLElement) {
+      const tagName = child.tagName.toLowerCase();
+
+      if (tagName === "ul" || tagName === "ol") {
+        flushInlineBuffer();
+        collectMarkdownLines(child, entries, inheritedSep);
+        continue;
+      }
+
+      if (
+        tagName === "p" ||
+        tagName === "div" ||
+        tagName === "h2" ||
+        tagName === "li"
+      ) {
+        flushInlineBuffer();
+        const blockSep = readBlockLineSeparator(child) ?? inheritedSep;
+
+        if (child.querySelector("ul, ol, li, p, div, h2") !== null) {
+          collectMarkdownLines(child, entries, blockSep);
+        } else {
+          entries.push({
+            sep: blockSep,
+            text: serializeBlockElement(child),
+          });
+        }
+        continue;
+      }
+
+      if (tagName === "br") {
+        entries.push({
+          sep: "\n",
+          text: pendingInlineBuffer,
+        });
+        pendingInlineBuffer = "";
+        continue;
+      }
+    }
+
+    pendingInlineBuffer += inlineNodeToMarkdown(child);
+  }
+
+  flushInlineBuffer();
+}
+
+/**
+ * contenteditable DOM을 줄 끝 공백·들여쓰기·연속 개행·줄별 혼합 구분자(`CRLF`/`LF`) 손실 없이 Markdown 문자열로 변환한다.
+ * @param element 편집기 루트 요소
+ * @returns 직렬화된 Markdown 원문
+ */
+function editorToMarkdown(element: HTMLElement): string {
+  if (element.childNodes.length === 0) {
+    return "";
+  }
+
+  const entries: SerializedLineEntry[] = [];
+  collectMarkdownLines(element, entries);
+
+  if (
+    entries.length === 1 &&
+    entries[0]?.text === "" &&
+    element.textContent === ""
+  ) {
+    const onlyChild = element.firstChild;
+    if (
+      onlyChild instanceof HTMLElement &&
+      onlyChild.dataset.blankLine !== "true" &&
+      isBlankPlaceholderBlock(onlyChild)
+    ) {
+      return "";
+    }
+  }
+
+  let output = "";
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const current = entries[index];
+    output += current.text;
+
+    if (index + 1 < entries.length) {
+      output += current.sep ?? "\n";
+    }
+  }
+
+  return output;
 }
 
 /**
@@ -187,9 +460,9 @@ function restoreSelection(range: Range | null) {
 }
 
 /**
- * 워드 문서처럼 보이는 간단한 Markdown 편집기를 렌더링한다.
+ * 서식 도구와 원문 보존 직렬화(및 원문 직접 편집 전환)를 지원하는 Markdown 편집기를 렌더링한다.
  * @param props Markdown 값과 변경 핸들러
- * @returns contenteditable 기반 Markdown 편집기
+ * @returns 공백·개행·줄별 구분자를 보존하는 Markdown 편집기
  */
 export const RichMarkdownEditor = forwardRef<
   RichMarkdownEditorHandle,
@@ -199,24 +472,39 @@ export const RichMarkdownEditor = forwardRef<
   ref,
 ) {
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastSelectionRef = useRef<Range | null>(null);
+  const isDirtySinceSyncRef = useRef(false);
+  const [isRawMode, setIsRawMode] = useState(false);
 
   useEffect(() => {
+    if (isRawMode) {
+      isDirtySinceSyncRef.current = false;
+      return;
+    }
+
     const editor = editorRef.current;
 
     if (!editor || document.activeElement === editor) {
       return;
     }
 
-    if (editorToMarkdown(editor) !== normalizeMarkdown(value)) {
+    if (editorToMarkdown(editor) !== value) {
       editor.innerHTML = markdownToHtml(value);
+      stampEditorBaselines(editor);
     }
-  }, [value]);
+
+    isDirtySinceSyncRef.current = false;
+  }, [isRawMode, value]);
 
   /**
    * 현재 편집기 selection을 저장한다.
    */
   function saveSelection() {
+    if (isRawMode) {
+      return;
+    }
+
     const selection = window.getSelection();
 
     if (!selection || selection.rangeCount === 0) {
@@ -231,7 +519,7 @@ export const RichMarkdownEditor = forwardRef<
   }
 
   /**
-   * 편집기 DOM을 Markdown 상태로 반영한다.
+   * 실제 편집 입력이 일어난 편집기 DOM을 원문 공백·줄바꿈 보존 규칙에 따라 Markdown 상태로 반영한다.
    */
   function commitEditorChange() {
     const editor = editorRef.current;
@@ -240,23 +528,40 @@ export const RichMarkdownEditor = forwardRef<
       return;
     }
 
+    isDirtySinceSyncRef.current = true;
     saveSelection();
-    onChange(editorToMarkdown(editor));
+    const nextMarkdown = editorToMarkdown(editor);
+    isDirtySinceSyncRef.current = false;
+
+    if (nextMarkdown !== value) {
+      onChange(nextMarkdown);
+    }
+  }
+
+  /**
+   * 포커스 해제 시 실제 DOM 편집이 있었던 경우에만 변경 사항을 반영한다.
+   */
+  function handleEditorBlur() {
+    saveSelection();
+
+    if (isDirtySinceSyncRef.current) {
+      commitEditorChange();
+    }
   }
 
   /**
    * contenteditable 명령을 실행하고 Markdown 상태를 갱신한다.
    * @param command document.execCommand 명령
-   * @param value 명령에 전달할 값
+   * @param commandValue 명령에 전달할 값
    */
-  function runCommand(command: string, value?: string) {
-    if (disabled) {
+  function runCommand(command: string, commandValue?: string) {
+    if (disabled || isRawMode) {
       return;
     }
 
     editorRef.current?.focus();
     restoreSelection(lastSelectionRef.current);
-    document.execCommand(command, false, value);
+    document.execCommand(command, false, commandValue);
     commitEditorChange();
   }
 
@@ -277,6 +582,10 @@ export const RichMarkdownEditor = forwardRef<
    * 링크 URL을 입력받아 선택 영역에 링크를 적용한다.
    */
   function createLink() {
+    if (disabled || isRawMode) {
+      return;
+    }
+
     const url = window.prompt("연결할 URL을 입력하세요.");
 
     if (!url) {
@@ -295,17 +604,63 @@ export const RichMarkdownEditor = forwardRef<
   }
 
   /**
+   * 서식 편집 보기와 원문 Markdown 직접 편집 보기를 전환한다.
+   * 서식 편집 중 실제 변경이 없었던 경우 기존 원문 문자열을 그대로 보존한다.
+   */
+  function toggleRawMode() {
+    if (disabled) {
+      return;
+    }
+
+    if (!isRawMode && isDirtySinceSyncRef.current && editorRef.current) {
+      commitEditorChange();
+    }
+
+    setIsRawMode((current) => !current);
+  }
+
+  /**
    * 외부에서 업로드한 이미지 URL을 현재 커서 위치에 삽입한다.
    * @param fileName 이미지 파일 이름
    * @param fileUrl 이미지 URL
    */
   function insertImage(fileName: string, fileUrl: string) {
+    if (disabled) {
+      return;
+    }
+
+    if (isRawMode) {
+      const textarea = rawTextareaRef.current;
+      const snippet = `![${fileName}](${fileUrl})`;
+
+      if (!textarea) {
+        const appended = value ? `${value}\n${snippet}` : snippet;
+        onChange(appended);
+        return;
+      }
+
+      const domValue = textarea.value;
+      const start = textarea.selectionStart ?? domValue.length;
+      const end = textarea.selectionEnd ?? domValue.length;
+      const nextDomValue = `${domValue.slice(0, start)}${snippet}${domValue.slice(end)}`;
+      onChange(
+        reconcileRawTextareaLineEndings(
+          value,
+          nextDomValue,
+          start + snippet.length,
+        ),
+      );
+      return;
+    }
+
     const editor = editorRef.current;
-    if (disabled || !editor?.isContentEditable) return;
+    if (!editor?.isContentEditable) return;
     editor.focus();
     const savedRange = lastSelectionRef.current;
-    const range = savedRange && editor.contains(savedRange.commonAncestorContainer)
-      ? savedRange : document.createRange();
+    const range =
+      savedRange && editor.contains(savedRange.commonAncestorContainer)
+        ? savedRange
+        : document.createRange();
     if (range !== savedRange) {
       range.selectNodeContents(editor);
       range.collapse(false);
@@ -336,85 +691,124 @@ export const RichMarkdownEditor = forwardRef<
 
   return (
     <div className="mt-3">
-      <div className="mb-3 flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            title="제목"
+            onClick={toggleHeading}
+            className="inline-flex size-8 items-center justify-center rounded text-slate-700 hover:bg-white hover:text-main-10 disabled:opacity-40"
+            disabled={disabled || isRawMode}
+          >
+            <Heading2 className="size-4" aria-hidden="true" />
+            <span className="sr-only">제목 삽입</span>
+          </button>
+          <button
+            type="button"
+            title="굵게"
+            onClick={() => runCommand("bold")}
+            className="inline-flex size-8 items-center justify-center rounded text-slate-700 hover:bg-white hover:text-main-10 disabled:opacity-40"
+            disabled={disabled || isRawMode}
+          >
+            <Bold className="size-4" aria-hidden="true" />
+            <span className="sr-only">굵게</span>
+          </button>
+          <button
+            type="button"
+            title="기울임"
+            onClick={() => runCommand("italic")}
+            className="inline-flex size-8 items-center justify-center rounded text-slate-700 hover:bg-white hover:text-main-10 disabled:opacity-40"
+            disabled={disabled || isRawMode}
+          >
+            <Italic className="size-4" aria-hidden="true" />
+            <span className="sr-only">기울임</span>
+          </button>
+          <button
+            type="button"
+            title="목록"
+            onClick={() => runCommand("insertUnorderedList")}
+            className="inline-flex size-8 items-center justify-center rounded text-slate-700 hover:bg-white hover:text-main-10 disabled:opacity-40"
+            disabled={disabled || isRawMode}
+          >
+            <List className="size-4" aria-hidden="true" />
+            <span className="sr-only">목록 삽입</span>
+          </button>
+          <button
+            type="button"
+            title="링크"
+            onClick={createLink}
+            className="inline-flex size-8 items-center justify-center rounded text-slate-700 hover:bg-white hover:text-main-10 disabled:opacity-40"
+            disabled={disabled || isRawMode}
+          >
+            <LinkIcon className="size-4" aria-hidden="true" />
+            <span className="sr-only">링크 삽입</span>
+          </button>
+          <button
+            type="button"
+            title="이미지"
+            onClick={handleImageButtonClick}
+            className="inline-flex size-8 items-center justify-center rounded text-slate-700 hover:bg-white hover:text-main-10 disabled:opacity-40"
+            disabled={disabled}
+          >
+            <ImagePlus className="size-4" aria-hidden="true" />
+            <span className="sr-only">이미지 삽입</span>
+          </button>
+        </div>
+
         <button
           type="button"
-          title="제목"
-          onClick={toggleHeading}
-          className="inline-flex size-8 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-main-10 disabled:opacity-40"
+          onClick={toggleRawMode}
+          aria-pressed={isRawMode}
           disabled={disabled}
+          className="inline-flex h-8 items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-800 transition hover:border-main-20 hover:text-main-10 disabled:opacity-40"
         >
-          <Heading2 className="size-4" aria-hidden="true" />
-          <span className="sr-only">제목 삽입</span>
-        </button>
-        <button
-          type="button"
-          title="굵게"
-          onClick={() => runCommand("bold")}
-          className="inline-flex size-8 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-main-10 disabled:opacity-40"
-          disabled={disabled}
-        >
-          <Bold className="size-4" aria-hidden="true" />
-          <span className="sr-only">굵게</span>
-        </button>
-        <button
-          type="button"
-          title="기울임"
-          onClick={() => runCommand("italic")}
-          className="inline-flex size-8 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-main-10 disabled:opacity-40"
-          disabled={disabled}
-        >
-          <Italic className="size-4" aria-hidden="true" />
-          <span className="sr-only">기울임</span>
-        </button>
-        <button
-          type="button"
-          title="목록"
-          onClick={() => runCommand("insertUnorderedList")}
-          className="inline-flex size-8 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-main-10 disabled:opacity-40"
-          disabled={disabled}
-        >
-          <List className="size-4" aria-hidden="true" />
-          <span className="sr-only">목록 삽입</span>
-        </button>
-        <button
-          type="button"
-          title="링크"
-          onClick={createLink}
-          className="inline-flex size-8 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-main-10 disabled:opacity-40"
-          disabled={disabled}
-        >
-          <LinkIcon className="size-4" aria-hidden="true" />
-          <span className="sr-only">링크 삽입</span>
-        </button>
-        <button
-          type="button"
-          title="이미지"
-          onClick={handleImageButtonClick}
-          className="inline-flex size-8 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-main-10 disabled:opacity-40"
-          disabled={disabled}
-        >
-          <ImagePlus className="size-4" aria-hidden="true" />
-          <span className="sr-only">이미지 삽입</span>
+          <Code2 className="size-3.5" aria-hidden="true" />
+          Markdown 원문 편집
         </button>
       </div>
 
-      <div
-        id={id}
-        ref={editorRef}
-        role="textbox"
-        aria-label="프로젝트 본문"
-        aria-multiline="true"
-        aria-disabled={disabled}
-        contentEditable={!disabled}
-        suppressContentEditableWarning
-        onInput={commitEditorChange}
-        onKeyUp={saveSelection}
-        onMouseUp={saveSelection}
-        onBlur={commitEditorChange}
-        className="min-h-72 w-full overflow-y-auto border border-slate-400 bg-white px-4 py-4 text-base leading-8 text-slate-950 outline-none transition empty:before:text-slate-400 empty:before:content-[attr(data-placeholder)] focus:border-main-10 focus:ring-2 focus:ring-main-20 [&_a]:font-semibold [&_a]:text-main-10 [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-2xl [&_h2]:font-extrabold [&_li]:ml-5 [&_li]:list-disc [&_p]:mb-3"
-        data-placeholder="프로젝트 소개를 작성하세요. 굵게, 제목, 목록 버튼을 사용할 수 있습니다."
-      />
+      {isRawMode ? (
+        <textarea
+          id={id}
+          ref={rawTextareaRef}
+          aria-label="프로젝트 본문"
+          disabled={disabled}
+          value={value.replace(/\r\n/g, "\n")}
+          onChange={(event) => {
+            const caretAfter =
+              typeof event.currentTarget.selectionEnd === "number"
+                ? event.currentTarget.selectionEnd
+                : undefined;
+            const nextValue = reconcileRawTextareaLineEndings(
+              value,
+              event.currentTarget.value,
+              caretAfter,
+            );
+            if (nextValue !== value) {
+              onChange(nextValue);
+            }
+          }}
+          placeholder="Markdown 원문을 그대로 편집합니다. 공백·들여쓰기·줄바꿈이 원문 그대로 유지됩니다."
+          className="min-h-72 w-full border border-slate-400 bg-white px-4 py-4 font-mono text-sm leading-7 text-slate-950 outline-none transition placeholder:text-slate-500 focus:border-main-10 focus:ring-2 focus:ring-main-20 disabled:bg-slate-50"
+        />
+      ) : (
+        <div
+          id={id}
+          ref={editorRef}
+          role="textbox"
+          aria-label="프로젝트 본문"
+          aria-multiline="true"
+          aria-disabled={disabled}
+          contentEditable={!disabled}
+          suppressContentEditableWarning
+          onInput={commitEditorChange}
+          onKeyUp={saveSelection}
+          onMouseUp={saveSelection}
+          onBlur={handleEditorBlur}
+          className="min-h-72 w-full overflow-y-auto whitespace-pre-wrap border border-slate-400 bg-white px-4 py-4 text-base leading-8 text-slate-950 outline-none transition empty:before:text-slate-500 empty:before:content-[attr(data-placeholder)] focus:border-main-10 focus:ring-2 focus:ring-main-20 [&_a]:font-semibold [&_a]:text-main-10 [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-2xl [&_h2]:font-extrabold [&_li]:ml-5 [&_li]:list-disc [&_p]:mb-3"
+          data-placeholder="프로젝트 소개를 작성하세요. 굵게, 제목, 목록 버튼을 사용할 수 있습니다."
+        />
+      )}
     </div>
   );
 });

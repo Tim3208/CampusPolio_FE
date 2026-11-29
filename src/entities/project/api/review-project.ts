@@ -1,3 +1,5 @@
+import "../model/register-mock-contract"
+
 import { apiRequest } from "@/shared/api"
 
 import type { ProjectReview } from "../model/types"

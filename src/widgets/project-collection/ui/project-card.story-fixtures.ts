@@ -14,6 +14,7 @@ export const searchProject = {
 
 export const searchCardFixtures = {
   normal: searchProject,
+  liked: { ...searchProject, isLiked: true },
   noDescription: { ...searchProject, description: "" },
   noUsers: { ...searchProject, users: [] },
   noTags: { ...searchProject, tags: [] },
