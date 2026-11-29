@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs-vite";
 import { getRouter } from "@storybook/nextjs-vite/navigation.mock";
 import { expect, userEvent, within } from "storybook/test";
 import { MypageProjectsPage } from "./mypage-projects-page";
-import { failedMypageImage, longMypageProjects, mypageProjects, mypageTimeCases } from "./mypage.story-fixtures";
+import { failedMypageImage, longMypageProjects, mypageProjects, mypageTimeCases, roleBasedMypageProjects } from "./mypage.story-fixtures";
 import { cardRoleLimitation, projectTagLimitation, mypageA11yTodo, checkMypageCard, checkMypageCreate, prepareMypageStory } from "./mypage.story-helpers";
 
 const meta = {
@@ -61,6 +61,19 @@ export const SettingsIsolation: Story = {
       await expect(push).toHaveBeenCalledWith("/projects/6101/edit");
       await expect(push).not.toHaveBeenCalledWith("/projects/6101");
     }
+  },
+};
+export const RoleSettingsVisibility: Story = {
+  args: { projects: roleBasedMypageProjects },
+  parameters: mypageA11yTodo(cardRoleLimitation),
+  /** OWNER만 설정 버튼을 노출하고 MEMBER·역할 누락 카드는 상세 이동만 허용하는지 확인한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole("button", { name: "소유자 프로젝트 설정" })).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "팀원 참여 프로젝트 설정" })).not.toBeInTheDocument();
+    await expect(canvas.queryByRole("button", { name: "역할 미포함 프로젝트 설정" })).not.toBeInTheDocument();
+    await checkMypageCard(canvas.getByRole("link", { name: "팀원 참여 프로젝트 상세 보기" }), "/projects/6103");
+    await checkMypageCard(canvas.getByRole("link", { name: "역할 미포함 프로젝트 상세 보기" }), "/projects/6104");
   },
 };
 export const Published: Story = { args: { projects: [mypageProjects[0]] }, parameters: mypageA11yTodo(cardRoleLimitation) };

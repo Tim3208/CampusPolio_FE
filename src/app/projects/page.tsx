@@ -1,10 +1,16 @@
+import { headers } from "next/headers"
+
 import {
   searchProjects,
   type ProjectSearchFilterType,
   type ProjectSearchPage,
   type ProjectSearchQuery,
 } from "@/entities/project"
-import { ProjectCollectionPage } from "@/widgets/project-collection"
+import { ApiError, getServerAccessTokenHeaders } from "@/shared/api"
+import {
+  ProjectCollectionPage,
+  type ProjectCollectionErrorKind,
+} from "@/widgets/project-collection"
 
 type PageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>
@@ -137,20 +143,34 @@ export default async function Page({ searchParams }: PageProps) {
   const params = await searchParams
   const viewMode = getViewModeParam(params.view)
   const query = getProjectSearchQuery(params, viewMode)
+  const requestHeaders = await headers()
+  const authHeaders = getServerAccessTokenHeaders(requestHeaders.get("cookie"))
   let projectsPage: ProjectSearchPage = createEmptyProjectsPage(query)
+  let errorKind: ProjectCollectionErrorKind | undefined
   let errorMessage: string | undefined
 
   try {
-    projectsPage = await searchProjects(query, { cache: "no-store" })
+    projectsPage = await searchProjects(query, {
+      cache: "no-store",
+      ...(authHeaders ? { headers: authHeaders } : {}),
+    })
   } catch (error) {
-    errorMessage =
-      error instanceof Error
-        ? error.message
-        : "프로젝트 목록을 불러오지 못했습니다."
+    if (error instanceof ApiError && error.code === "INVALID_PAGE_REQUEST") {
+      errorKind = "page-range"
+      errorMessage =
+        "요청한 페이지 범위가 올바르지 않습니다. 첫 페이지로 돌아가 다시 탐색해 주세요."
+    } else {
+      errorKind = "general"
+      errorMessage =
+        error instanceof Error
+          ? error.message
+          : "프로젝트 목록을 불러오지 못했습니다."
+    }
   }
 
   return (
     <ProjectCollectionPage
+      errorKind={errorKind}
       errorMessage={errorMessage}
       projectsPage={projectsPage}
       query={query}

@@ -1,7 +1,8 @@
+import { headers } from "next/headers"
 import { notFound } from "next/navigation"
 
 import { getProject, type ProjectDetail } from "@/entities/project"
-import { ApiError } from "@/shared/api"
+import { ApiError, getServerAccessTokenHeaders } from "@/shared/api"
 import { ProjectDetailPage } from "@/widgets/project"
 
 type PageProps = {
@@ -27,8 +28,14 @@ export default async function Page({ params }: PageProps) {
     notFound()
   }
 
+  const requestHeaders = await headers()
+  const authHeaders = getServerAccessTokenHeaders(requestHeaders.get("cookie"))
+
   try {
-    project = await getProject(parsedProjectId)
+    project = await getProject(
+      parsedProjectId,
+      authHeaders ? { headers: authHeaders } : undefined
+    )
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
       notFound()

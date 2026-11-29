@@ -37,17 +37,8 @@ export function getProjectEditPath(projectId: number | string) {
 }
 
 const schoolVerificationRequiredPathPrefixes: readonly `/${string}`[] = [
-  appRoutes.projectCreate,
+  appRoutes.portfolioCreate,
 ]
-
-/**
- * 프로젝트 수정 화면 경로인지 확인한다.
- * @param path 검사할 앱 내부 경로
- * @returns 프로젝트 수정 화면 경로 여부
- */
-function isProjectEditPath(path: string) {
-  return /^\/projects\/[^/]+\/edit$/.test(path)
-}
 
 /**
  * 로그인 이후 이동할 next 경로가 앱 내부 경로인지 검증한다.
@@ -79,7 +70,8 @@ export function getSafeNextPath(
 }
 
 /**
- * 학교 이메일 인증이 필요한 내부 경로인지 확인한다.
+ * 로그인 직후 즉시 학교 이메일 인증이 필요한 내부 경로인지 확인한다.
+ * 프로젝트 생성·수정은 미인증 상태에서도 초안 작업이 가능하므로 발행 단계에서만 인증을 안내한다.
  * @param path 검사할 앱 내부 경로
  * @returns 학교 이메일 인증이 필요한 경로 여부
  */
@@ -92,11 +84,8 @@ export function requiresSchoolVerification(path: string) {
 
   const url = new URL(candidate, "https://campus-polio.local")
 
-  return (
-    isProjectEditPath(url.pathname) ||
-    schoolVerificationRequiredPathPrefixes.some(
-      (prefix) =>
-        url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)
-    )
+  return schoolVerificationRequiredPathPrefixes.some(
+    (prefix) =>
+      url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)
   )
 }

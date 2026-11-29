@@ -44,6 +44,11 @@ const meta = {
       );
     }
     if (args.project.description) await expect(canvas.queryByText(args.project.description)).not.toBeInTheDocument();
+    if (args.project.isLiked) {
+      await expect(canvas.getByLabelText(`좋아요 ${args.project.likeCount}, 내가 좋아요한 프로젝트`)).toHaveAttribute("data-liked", "true");
+    } else {
+      await expect(canvas.getByLabelText(`좋아요 ${args.project.likeCount}`)).not.toHaveAttribute("data-liked");
+    }
     item.blur();
     canvasElement.ownerDocument.body.focus();
     await userEvent.tab();
@@ -54,6 +59,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Normal: Story = {};
+export const Liked: Story = { args: { project: listItemFixtures.liked } };
 export const NoDescription: Story = { args: { project: listItemFixtures.noDescription } };
 export const NoAuthor: Story = { args: { project: listItemFixtures.noAuthor } };
 export const NoTags: Story = { args: { project: listItemFixtures.noTags } };

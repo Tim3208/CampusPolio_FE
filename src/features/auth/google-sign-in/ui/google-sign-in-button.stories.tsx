@@ -166,14 +166,25 @@ export const VerifiedSuccess: Story = {
   },
 };
 export const NeedsSchoolVerification: Story = {
-  args: { scenario: "unverified" },
-  /** 미인증 사용자와 보호 경로 조합은 이메일 인증 경로로 이동한다. */
+  args: { scenario: "unverified", nextPath: "/portfolios/new" },
+  /** 미인증 사용자와 즉시 대학 인증이 필요한 경로 조합은 이메일 인증 경로로 이동한다. */
   async play({ canvasElement, args }) {
     if (isDocsExample()) return;
     await submitGoogle(canvasElement);
     await waitFor(() => expect(getRouter().push).toHaveBeenCalledWith("/verify-email?" + new URLSearchParams({ next: args.nextPath })));
     expect(getRouter().push).toHaveBeenCalledTimes(1);
     expect(getRouter().refresh).not.toHaveBeenCalled();
+  },
+};
+export const UnverifiedProjectEditorPath: Story = {
+  args: { scenario: "unverified", nextPath: "/projects/new" },
+  /** 미인증 사용자도 프로젝트 초안 작성·수정은 가능하므로 로그인 직후 next 편집 경로로 복귀한다. */
+  async play({ canvasElement, args }) {
+    if (isDocsExample()) return;
+    await submitGoogle(canvasElement);
+    await waitFor(() => expect(getRouter().push).toHaveBeenCalledWith(args.nextPath));
+    expect(getRouter().push).toHaveBeenCalledTimes(1);
+    expect(getRouter().refresh).toHaveBeenCalledTimes(1);
   },
 };
 export const UnverifiedPublicPath: Story = {

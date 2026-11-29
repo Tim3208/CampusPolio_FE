@@ -203,15 +203,17 @@ function ProjectCard({ project, onEdit, onOpen }: ProjectCardProps) {
           <span className="min-w-0 text-[13px] text-gray-05">
             {formatUpdatedAt(project.updatedAt)}
           </span>
-          <button
-            type="button"
-            className="inline-flex size-8 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-main-10"
-            onClick={handleSettingsClick}
-            onKeyDown={handleSettingsKeyDown}
-            aria-label={`${project.title} 설정`}
-          >
-            <MoreVertical className="size-4" aria-hidden="true" />
-          </button>
+          {project.role === "OWNER" ? (
+            <button
+              type="button"
+              className="inline-flex size-8 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-main-10"
+              onClick={handleSettingsClick}
+              onKeyDown={handleSettingsKeyDown}
+              aria-label={`${project.title} 설정`}
+            >
+              <MoreVertical className="size-4" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
       </div>
     </article>

@@ -9,6 +9,11 @@ export const mypageProjects: MyProject[] = [
   { projectId: 6101, title: "캠퍼스 길찾기", thumbnailUrl: mypageImage, tags: ["웹", "접근성"], updatedAt: "2026-10-26T11:35:00+09:00", status: "PUBLISHED", role: "OWNER" },
   { projectId: 6102, title: "졸업 작품 초안", thumbnailUrl: null, tags: [], updatedAt: "2026-10-25T12:00:00+09:00", status: "DRAFT", role: "OWNER" },
 ];
+export const roleBasedMypageProjects: MyProject[] = [
+  { projectId: 6101, title: "소유자 프로젝트", thumbnailUrl: mypageImage, tags: ["웹"], updatedAt: "2026-10-26T11:35:00+09:00", status: "PUBLISHED", role: "OWNER" },
+  { projectId: 6103, title: "팀원 참여 프로젝트", thumbnailUrl: mypageImage, tags: ["협업"], updatedAt: "2026-10-26T10:30:00+09:00", status: "PUBLISHED", role: "MEMBER" },
+  { projectId: 6104, title: "역할 미포함 프로젝트", thumbnailUrl: mypageImage, tags: ["기타"], updatedAt: "2026-10-25T12:00:00+09:00", status: "DRAFT" },
+];
 export const longMypageProjects: MyProject[] = [
   { ...mypageProjects[0], title: "교내 구성원 모두가 함께 만드는 접근성 중심의 캠퍼스 정보 공유 프로젝트 ".repeat(5), tags: ["아주긴태그".repeat(20), "웹", "디자인"], thumbnailUrl: failedMypageImage },
   { ...mypageProjects[1], title: "띄어쓰기없는아주긴프로젝트제목".repeat(15) },

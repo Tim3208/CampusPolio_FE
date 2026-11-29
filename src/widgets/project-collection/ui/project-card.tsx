@@ -70,15 +70,31 @@ export function ProjectMeta({ project }: { project: ProjectSearchItem }) {
           {project.viewCount.toLocaleString()}
         </span>
         <span
-          className="inline-flex items-center gap-1"
-          aria-label={"좋아요 " + project.likeCount}
+          className={
+            project.isLiked
+              ? "inline-flex items-center gap-1 font-semibold text-main-10"
+              : "inline-flex items-center gap-1"
+          }
+          aria-label={
+            project.isLiked
+              ? `좋아요 ${project.likeCount}, 내가 좋아요한 프로젝트`
+              : "좋아요 " + project.likeCount
+          }
+          data-liked={project.isLiked ? "true" : undefined}
         >
           <Heart
-            className="size-[15px]"
+            className={
+              project.isLiked
+                ? "size-[15px] fill-current text-main-10"
+                : "size-[15px]"
+            }
             strokeWidth={1.75}
             aria-hidden="true"
           />
           {project.likeCount.toLocaleString()}
+          {project.isLiked ? (
+            <span className="sr-only"> (내가 좋아요한 프로젝트)</span>
+          ) : null}
         </span>
       </span>
     </div>

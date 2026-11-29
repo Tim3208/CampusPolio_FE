@@ -1,22 +1,27 @@
+import "../model/register-mock-contract"
+
 import { apiRequest } from "@/shared/api"
 
-import type { ProjectFileUpload } from "../model/types"
+import type { ProjectFilePurpose, ProjectFileUpload } from "../model/types"
 
 /**
- * 프로젝트 본문 또는 첨부 파일을 업로드한다.
+ * 프로젝트 파일을 목적(`purpose`) query와 함께 multipart/form-data로 업로드한다.
  * @param projectId 파일을 연결할 프로젝트 ID
  * @param file 업로드할 파일
- * @returns 업로드된 파일 ID와 공개 파일 URL
+ * @param purpose 업로드 목적 (기본값 `CONTENT_IMAGE`)
+ * @returns 업로드된 숫자 파일 ID와 5분 유효 미리보기 URL
  */
 export async function requestProjectFileUpload(
   projectId: number,
-  file: File
+  file: File,
+  purpose: ProjectFilePurpose = "CONTENT_IMAGE"
 ) {
   const formData = new FormData()
   formData.append("file", file)
+  const params = new URLSearchParams({ purpose })
 
   const response = await apiRequest<ProjectFileUpload>(
-    `/api/projects/${projectId}/files` as `/${string}`,
+    `/api/projects/${projectId}/files?${params.toString()}` as `/${string}`,
     {
       body: formData,
       method: "POST",

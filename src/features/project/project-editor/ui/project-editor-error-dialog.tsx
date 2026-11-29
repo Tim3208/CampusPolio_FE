@@ -2,7 +2,11 @@
 
 import { useEffect, useRef } from "react"
 
-export type ProjectEditorDialogAction = "close" | "login" | "verify-email"
+export type ProjectEditorDialogAction =
+  | "close"
+  | "login"
+  | "verify-email"
+  | "reload-files"
 
 export type ProjectEditorDialogError = {
   title: string
@@ -16,6 +20,7 @@ type ProjectEditorErrorDialogProps = {
   onClose: () => void
   onLogin: () => void
   onVerifyEmail: () => void
+  onReloadFiles?: () => void
 }
 
 /**
@@ -28,6 +33,7 @@ export function ProjectEditorErrorDialog({
   onClose,
   onLogin,
   onVerifyEmail,
+  onReloadFiles,
 }: ProjectEditorErrorDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
@@ -90,6 +96,15 @@ export function ProjectEditorErrorDialog({
 
     if (error.action === "verify-email") {
       onVerifyEmail()
+      return
+    }
+
+    if (error.action === "reload-files") {
+      if (onReloadFiles) {
+        onReloadFiles()
+      } else {
+        onClose()
+      }
       return
     }
 

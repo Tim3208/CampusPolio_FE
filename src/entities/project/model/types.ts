@@ -75,16 +75,31 @@ export type ProjectCreatePayload = {
   description?: string
 }
 
-export type ProjectUpdatePayload = {
-  title?: string
-  description?: string
-  content?: string
-  thumbnail?: string
-  tags?: string[]
+export type ProjectWritePayload = {
+  title: string
+  description: string
+  content: string
+  thumbnail: string
+  tags: string[]
 }
+
+export type ProjectUpdatePayload = ProjectWritePayload
 
 export type ProjectUpdateResult = {
   projectId: number
+}
+
+export type ProjectFilePurpose =
+  | "CONTENT_IMAGE"
+  | "THUMBNAIL"
+  | "REVIEW_SOURCE"
+
+export type ProjectFile = {
+  fileId: number
+  originalName: string
+  fileUrl: string
+  contentType: string
+  fileSize: number
 }
 
 export type ProjectFileUpload = {
@@ -92,12 +107,7 @@ export type ProjectFileUpload = {
   fileUrl: string
 }
 
-export type ProjectPublishPayload = {
-  title: string
-  description?: string
-  content: string
-  tags?: string[]
-}
+export type ProjectPublishPayload = ProjectWritePayload
 
 export type ProjectPublishResult = void
 

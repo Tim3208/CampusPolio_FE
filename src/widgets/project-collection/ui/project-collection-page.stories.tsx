@@ -17,6 +17,7 @@ const meta = {
     projectsPage: { control: "object", description: "이미 조회된 결과 fixture. page는 0부터, 화면 번호는 1부터 표시합니다." },
     query: { control: "object", description: "현재 적용된 검색 조건. 라우터 호출만으로 바뀌지 않습니다." },
     viewMode: { control: "inline-radio", options: ["grid", "list"], description: "결과의 grid/list 표시 방식" },
+    errorKind: { control: "inline-radio", options: ["general", "page-range"], description: "라우트에서 판별한 조회 오류 유형" },
     errorMessage: { control: "text", description: "값이 있으면 결과 대신 제품의 고정 조회 오류 안내를 표시합니다." },
   },
   /** 각 스토리의 페이지 상태와 라우터 기록을 독립적으로 준비한다. */
@@ -165,11 +166,19 @@ export const EmptyList: Story = {
 };
 
 export const QueryError: Story = {
-  args: { projectsPage: filteredPage, query: filteredQuery, viewMode: "list", errorMessage: "가상 조회 실패" },
-  /** 오류가 남은 결과와 조건 chip을 숨기며 재시도는 refresh 한 번만 요청한다. */
+  args: {
+    projectsPage: filteredPage,
+    query: { ...filteredQuery, page: 0 },
+    viewMode: "list",
+    errorKind: "general",
+    errorMessage: "서버에서 페이지 데이터를 처리하지 못했습니다",
+  },
+  /** 일반 장애 문구에 '페이지'가 포함되어도 페이지 범위 오류로 오인하지 않고 결과·조건 chip을 숨긴다. */
   async play({ canvasElement }) {
     const canvas = within(canvasElement);
     await expect(canvas.getByRole("alert")).toHaveTextContent("프로젝트 목록을 불러오지 못했어요");
+    await expect(canvas.getByRole("alert")).toHaveTextContent("네트워크 상태를 확인하고 다시 시도해 주세요.");
+    await expect(canvas.queryByRole("link", { name: "첫 페이지로 복구" })).not.toBeInTheDocument();
     await expect(canvas.queryByText("조건에 맞는 프로젝트가 없어요")).not.toBeInTheDocument();
     await expect(canvas.queryByRole("link", { name: "공학 해제" })).not.toBeInTheDocument();
     await expect(canvasElement.querySelector("[data-project-card], [data-project-list-item]")).toBeNull();
@@ -290,5 +299,44 @@ export const ClearAllTags: Story = {
       await userEvent.click(within(canvasElement).getByRole("checkbox", { name: "건축학" }));
       await expectCollectionPush(collectionHrefs.architectureAdded);
     }
+  },
+};
+
+export const UserSpecificLikes: Story = {
+  args: {
+    projectsPage: {
+      ...firstGridPage,
+      content: firstGridPage.content.map(
+        /** 홀수 순서 항목에만 개인 좋아요 표시를 부여해 같은 화면 내 구분을 확인한다. */
+        (item, index) => ({ ...item, isLiked: index === 0 || index === 2 }),
+      ),
+    },
+    query: { page: 0, size: 6, filterType: "LATEST" },
+    viewMode: "grid",
+  },
+  /** 같은 결과 목록에서 좋아요한 카드와 아닌 카드가 색 외의 접근 가능 텍스트로 구분되는지 확인한다. */
+  async play({ canvasElement }) {
+    const canvas = within(canvasElement);
+    const cards = canvasElement.querySelectorAll("[data-project-card]");
+    await expect(cards).toHaveLength(6);
+    await expect(canvas.getAllByLabelText("좋아요 87, 내가 좋아요한 프로젝트")).toHaveLength(2);
+    await expect(canvas.getAllByLabelText("좋아요 87")).toHaveLength(4);
+  },
+};
+
+export const PageRangeErrorRecovery: Story = {
+  args: {
+    projectsPage: emptyPage,
+    query: { ...filteredQuery, page: 4 },
+    viewMode: "list",
+    errorKind: "page-range",
+    errorMessage: "요청한 페이지 범위가 올바르지 않습니다. 첫 페이지로 돌아가 다시 탐색해 주세요.",
+  },
+  /** 페이지 범위 오류에서 서버 오류 안내와 첫 페이지 복구 링크가 함께 제공되는지 확인한다. */
+  async play({ canvasElement }) {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole("alert")).toHaveTextContent("요청한 페이지 범위가 올바르지 않습니다.");
+    const recoveryLink = canvas.getByRole("link", { name: "첫 페이지로 복구" });
+    await expect(recoveryLink).toHaveAttribute("href", collectionHrefs.filtered);
   },
 };

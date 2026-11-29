@@ -1,37 +1,75 @@
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 
-import { getCurrentUser } from "@/entities/user"
-import type { User } from "@/entities/user"
-import { appRoutes, queryParams } from "@/shared/config"
-import { ProjectEditorPage } from "@/widgets/project"
+import { getCurrentUser, type User } from "@/entities/user"
+import {
+  ApiError,
+  extractAccessTokenCookiePair,
+  getServerAccessTokenHeaders,
+} from "@/shared/api"
+import { appRoutes, mockConfig, queryParams } from "@/shared/config"
+import {
+  ProjectEditorPage,
+  type ProjectEditorAccessIssue,
+} from "@/widgets/project"
+
+export const dynamic = "force-dynamic"
 
 /**
- * 프로젝트 작성 가능 인증 상태를 확인하고 필요하면 안내 페이지로 이동한다.
- * @param nextPath 인증 후 돌아올 작성 화면 경로
+ * 새 프로젝트 작성 진입 시 로그인 상태만 확인하고 401과 일시 오류를 분리한다.
+ * 미인증 사용자도 초안 생성·저장이 가능하므로 이메일 인증 화면으로 강제 이동하지 않는다.
+ * @returns 현재 로그인 사용자 또는 일시 오류 정보
  */
-async function requireProjectEditorAccess(nextPath: string) {
+async function resolveCreateEditorAccess(): Promise<{
+  user?: User
+  accessIssue?: ProjectEditorAccessIssue
+}> {
+  const nextPath = appRoutes.projectCreate
+  const loginParams = new URLSearchParams({ [queryParams.next]: nextPath })
   const requestHeaders = await headers()
-  const cookie = requestHeaders.get("cookie")
-  const params = new URLSearchParams({ [queryParams.next]: nextPath })
+  const rawCookie = requestHeaders.get("cookie")
 
-  if (!cookie) {
-    redirect(`${appRoutes.login}?${params.toString()}`)
+  if (!extractAccessTokenCookiePair(rawCookie)) {
+    redirect(`${appRoutes.login}?${loginParams.toString()}`)
   }
 
-  let user: User
+  const authHeaders = getServerAccessTokenHeaders(rawCookie)
+
+  if (!mockConfig.useMockApi && !authHeaders) {
+    return {
+      accessIssue: {
+        kind: "temporary-error",
+        title: "백엔드 연결을 확인하지 못했습니다",
+        message:
+          "API 서버 주소가 설정되지 않아 로그인 상태를 확인할 수 없습니다. 설정을 확인한 뒤 다시 시도해주세요.",
+        retryHref: nextPath,
+      },
+    }
+  }
 
   try {
-    user = await getCurrentUser({
+    const user = await getCurrentUser({
       cache: "no-store",
-      headers: { cookie },
+      ...(authHeaders ? { headers: authHeaders } : {}),
     })
-  } catch {
-    redirect(`${appRoutes.login}?${params.toString()}`)
-  }
 
-  if (!user.isVerified) {
-    redirect(`${appRoutes.verifyEmail}?${params.toString()}`)
+    return { user }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      redirect(`${appRoutes.login}?${loginParams.toString()}`)
+    }
+
+    return {
+      accessIssue: {
+        kind: "temporary-error",
+        title: "로그인 상태를 일시적으로 확인하지 못했습니다",
+        message:
+          error instanceof Error
+            ? error.message
+            : "서버 응답이 지연되거나 오류가 발생했습니다. 잠시 후 다시 시도해주세요.",
+        retryHref: nextPath,
+      },
+    }
   }
 }
 
@@ -40,7 +78,13 @@ async function requireProjectEditorAccess(nextPath: string) {
  * @returns 프로젝트 등록 페이지
  */
 export default async function Page() {
-  await requireProjectEditorAccess(appRoutes.projectCreate)
+  const { accessIssue, user } = await resolveCreateEditorAccess()
 
-  return <ProjectEditorPage mode="create" />
+  return (
+    <ProjectEditorPage
+      accessIssue={accessIssue}
+      initialUser={user}
+      mode="create"
+    />
+  )
 }

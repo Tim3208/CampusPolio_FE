@@ -15,7 +15,7 @@ export function ProjectDetailSkeleton() {
           <Skeleton className="aspect-video w-full rounded-[14px]" />
           <div className="space-y-2"><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-[94%]" /><Skeleton className="h-4 w-[62%]" /></div>
         </div>
-        <div className="grid content-start gap-4 md:grid-cols-2 lg:grid-cols-1"><Skeleton className="h-60 rounded-[14px]" /><Skeleton className="h-28 rounded-[14px]" /></div>
+        <div className="lg:sticky lg:top-6"><Skeleton className="h-60 rounded-[14px]" /></div>
       </div>
     </main>
   )
