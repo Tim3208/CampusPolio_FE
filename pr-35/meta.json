@@ -1,0 +1,17 @@
+{
+  "folderKey": "pr-35",
+  "prNumber": 35,
+  "branch": "feat/backend-phase1-fe",
+  "updatedAt": "2026-11-29T22:50:56.517Z",
+  "files": [
+    "capture-summary.json",
+    "mobile-390-collection-likes.png",
+    "mobile-390-detail-no-review.png",
+    "mobile-390-editor-ssr-files.png",
+    "mobile-390-mypage-owner-role.png",
+    "pc-1440-collection-likes.png",
+    "pc-1440-detail-no-review.png",
+    "pc-1440-editor-ssr-files.png",
+    "pc-1440-mypage-owner-role.png"
+  ]
+}
