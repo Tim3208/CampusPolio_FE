@@ -139,6 +139,7 @@
 ```sh
 npx tsc --noEmit --incremental false
 npm run lint
+npm run test:contract
 npm run test:storybook
 npm run test:visual
 npm run build-storybook
@@ -189,7 +190,7 @@ npm run build
 
 | 검증 항목 | 명령 / 방법 | 결과 |
 |---|---|---|
-| 계약·경계 단위 테스트 | `node --test tests/contract/*.test.mts` | **통과 (5/5)** — slice 공개 API(`index.ts`) 경유 import, 204(헤더 유무), 비정상 200 거부, 4xx `code`/알 수 없는 `403`/삭제 `404` 목록 재조회 매핑, 비JSON 5xx, 쿠키 추출·`isProjectOwner` 배열 누락 방어, 5필드 전체 경계값(선행 공백 붙여넣기 255자 보존·불완전 `https://` 썸네일 차단 포함)·반복 줄 혼합 개행(`A\r\nA\nB`) 위치별 복원·기존 태그/썸네일 무변형 보존과 위반 안내·전 필드 임시 URL(평문/링크/참조형/단일 엔티티/괄호 포함 `inline(filename)`/중첩 및 `;https://` 쿼리 서명 조합/느낌표 끝 등록 임시 URL/연접 URL 차단, `filter=current;expires=3600`·`&amp;amp;expires=`·`\&amp;expires=`·`/preview/1234`·단독 `signature`·`expires` 통과), 100MB/+1B·MIME 불일치, `next.config.ts` `110mb` 중계 한도 및 `getCloneableBody` 11MiB 무절단 통과, 내장 Mock 무쿠키 비로그인·무쿠키 이메일 인증 `401` 차단·인증 완료 후에도 무쿠키/폐기 세션 포트폴리오 생성 거절 및 공개 포트폴리오 비공개 프로젝트 제외·내장 Mock 리뷰 기존 응답 유지·브라우저 쿠키 저장소 두 개를 모사한 세션 격리 검증(고유 토큰 발급·독립 폐기)·계정별 인증 격리·파일 `GET/POST/DELETE`(권한·404)·검색 제목/설명 경계 분리 및 `page=2147483648` `400`·좋아요 분리 |
+| 계약·경계 단위 테스트 | `npm run test:contract` | **통과 (5/5)** — slice 공개 API(`index.ts`) 경유 import, 204(헤더 유무), 비정상 200 거부, 4xx `code`/알 수 없는 `403`/삭제 `404` 목록 재조회 매핑, 비JSON 5xx, 쿠키 추출·`isProjectOwner` 배열 누락 방어, 5필드 전체 경계값(선행 공백 붙여넣기 255자 보존·불완전 `https://` 썸네일 차단 포함)·반복 줄 혼합 개행(`A\r\nA\nB`) 위치별 복원·기존 태그/썸네일 무변형 보존과 위반 안내·전 필드 임시 URL(평문/링크/참조형/단일 엔티티/괄호 포함 `inline(filename)`/중첩 및 `;https://` 쿼리 서명 조합/느낌표 끝 등록 임시 URL/연접 URL 차단, `filter=current;expires=3600`·`&amp;amp;expires=`·`\&amp;expires=`·`/preview/1234`·단독 `signature`·`expires` 통과), 100MB/+1B·MIME 불일치, `next.config.ts` `110mb` 중계 한도 및 `getCloneableBody` 11MiB 무절단 통과, 내장 Mock 무쿠키 비로그인·무쿠키 이메일 인증 `401` 차단·인증 완료 후에도 무쿠키/폐기 세션 포트폴리오 생성 거절 및 공개 포트폴리오 비공개 프로젝트 제외·내장 Mock 리뷰 기존 응답 유지·브라우저 쿠키 저장소 두 개를 모사한 세션 격리 검증(고유 토큰 발급·독립 폐기)·계정별 인증 격리·파일 `GET/POST/DELETE`(권한·404)·검색 제목/설명 경계 분리 및 `page=2147483648` `400`·좋아요 분리 |
 | 기존 분석 단위 테스트 | `npm run test:analytics` | **통과 (11/11)** |
 | 타입 검사 | `npx tsc --noEmit --incremental false` | **통과 (exit 0)** |
 | ESLint | `npm run lint` | **통과 (exit 0, 0 errors / 0 warnings)** |

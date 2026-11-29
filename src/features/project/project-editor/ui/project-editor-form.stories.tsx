@@ -7,7 +7,6 @@ import { ScenarioControls, useScenarioReset } from "../../../../../.storybook/sc
 import { ProjectEditorForm } from "./project-editor-form";
 import {
   createEditorPngFile,
-  editorA11yLimitations,
   editorProject,
   editorProjectFiles,
   editorProjectId,
@@ -64,11 +63,6 @@ const meta = {
   /** 스토리/Controls 전환마다 독립된 요청·지연 세션을 사용한다. */
   beforeEach(context) {
     resetEditorSession(context.args.scenario);
-    const limitation = editorA11yLimitations[context.id];
-    if (limitation) {
-      context.parameters.a11y = { ...context.parameters.a11y, test: "todo" };
-      context.parameters.docs = { ...context.parameters.docs, description: { ...context.parameters.docs?.description, story: `${context.parameters.docs?.description?.story ?? ""}\n접근성 미완료(todo): ${limitation}` } };
-    }
     return disposeEditorSession;
   },
 } satisfies Meta<FormArgs>;

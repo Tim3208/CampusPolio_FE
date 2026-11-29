@@ -87,10 +87,9 @@ type Story = StoryObj<typeof meta>;
 
 export const SsrHydratedOwnerEdit: Story = {
   parameters: {
-    a11y: { test: "todo" },
     docs: {
       description: {
-        story: "접근성 미완료(todo): 하위 ProjectEditorForm의 기존 업로드된 파일 문구 대비 4.34:1 한계를 공유합니다. SSR 초기값이 전달된 경우 추가 /api/* 요청이 0회인지 직접 계수합니다.",
+        story: "SSR 초기값이 전달된 경우 추가 /api/* 요청이 0회인지 직접 계수합니다.",
       },
     },
   },
@@ -114,10 +113,9 @@ export const SsrHydratedFilesLoadError: Story = {
     initialFilesError: "일시적인 네트워크 오류로 파일 목록을 확인하지 못했습니다.",
   },
   parameters: {
-    a11y: { test: "todo" },
     docs: {
       description: {
-        story: "접근성 미완료(todo): 하위 ProjectEditorForm의 기존 업로드된 파일 문구 대비 4.34:1 한계를 공유합니다. SSR 파일 조회 실패 시 빈 목록으로 위장하지 않고 재조회 버튼을 표시합니다.",
+        story: "SSR 파일 조회 실패 시 빈 목록으로 위장하지 않고 재조회 버튼을 표시합니다.",
       },
     },
   },
@@ -147,10 +145,9 @@ export const SsrHydratedFilesUnauthorized: Story = {
     },
   },
   parameters: {
-    a11y: { test: "todo" },
     docs: {
       description: {
-        story: "접근성 미완료(todo): 하위 ProjectEditorForm의 기존 업로드된 파일 문구 대비 4.34:1 한계를 공유합니다. 파일 목록 401 오류에서 현재 편집 경로를 유지하는 로그인 복귀 동작을 확인합니다.",
+        story: "파일 목록 401 오류에서 현재 편집 경로를 유지하는 로그인 복귀 동작을 확인합니다.",
       },
     },
   },
@@ -177,10 +174,9 @@ export const SsrHydratedFilesForbidden: Story = {
     },
   },
   parameters: {
-    a11y: { test: "todo" },
     docs: {
       description: {
-        story: "접근성 미완료(todo): 하위 ProjectEditorForm의 기존 업로드된 파일 문구 대비 4.34:1 한계를 공유합니다. 파일 목록 403 PROJECT_FORBIDDEN 시 OWNER 전용 안내와 재조회 동작을 확인합니다.",
+        story: "파일 목록 403 PROJECT_FORBIDDEN 시 OWNER 전용 안내와 재조회 동작을 확인합니다.",
       },
     },
   },
@@ -208,10 +204,9 @@ export const SsrHydratedFilesNotFound: Story = {
     },
   },
   parameters: {
-    a11y: { test: "todo" },
     docs: {
       description: {
-        story: "접근성 미완료(todo): 하위 ProjectEditorForm의 기존 업로드된 파일 문구 대비 4.34:1 한계를 공유합니다. 파일 목록 404 PROJECT_NOT_FOUND 시 대상 부재 안내와 재조회 동작을 확인합니다.",
+        story: "파일 목록 404 PROJECT_NOT_FOUND 시 대상 부재 안내와 재조회 동작을 확인합니다.",
       },
     },
   },

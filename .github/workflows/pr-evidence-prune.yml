@@ -64,8 +64,8 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           set -euo pipefail
-          if [[ ! "${RETENTION_DAYS}" =~ ^[0-9]+$ ]] || [[ ! "${MAX_FOLDERS}" =~ ^[0-9]+$ ]]; then
-            echo "retention_days와 max_folders는 0 이상의 정수여야 합니다." >&2
+          if [[ ! "${RETENTION_DAYS}" =~ ^[0-9]+$ ]] || [[ ! "${MAX_FOLDERS}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "retention_days는 0 이상의 정수, max_folders는 1 이상의 정수여야 합니다." >&2
             exit 1
           fi
           args=(--retention-days "${RETENTION_DAYS}" --max-folders "${MAX_FOLDERS}" --compact)

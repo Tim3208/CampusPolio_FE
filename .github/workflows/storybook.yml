@@ -85,6 +85,11 @@ jobs:
           node "$env:NPM_CLI" run test:analytics 2>&1 | Tee-Object -FilePath build/ci/analytics-tests.log
           exit $LASTEXITCODE
 
+      - name: Test API and project write contracts
+        run: |
+          node "$env:NPM_CLI" run test:contract 2>&1 | Tee-Object -FilePath build/ci/contract-tests.log
+          exit $LASTEXITCODE
+
       - name: Test all Storybook stories
         run: |
           node "$env:NPM_CLI" run test:storybook 2>&1 | Tee-Object -FilePath build/ci/storybook-tests.log

@@ -94,6 +94,7 @@ GA4 웹 스트림을 만든 뒤 배포 환경에 `NEXT_PUBLIC_GA_MEASUREMENT_ID=
 npx tsc --noEmit --incremental false
 npm run lint
 npm run test:analytics
+npm run test:contract
 npm run build
 ```
 

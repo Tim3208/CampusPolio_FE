@@ -1796,7 +1796,7 @@ export function ProjectEditorForm({
 
               <div className="min-h-60 bg-slate-100 p-6">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-slate-500">
+                  <p className="text-xs font-semibold text-slate-600">
                     업로드된 파일 ({uploadedAssets.length})
                   </p>
                   {Boolean(draftProjectId ?? projectId) ? (
@@ -1930,7 +1930,7 @@ export function ProjectEditorForm({
           </section>
         </section>
 
-        <aside className="lg:sticky lg:top-24 lg:self-start">
+        <div className="lg:sticky lg:top-24 lg:self-start">
           <div className="rounded-lg bg-white p-8 shadow-lg shadow-slate-200/70 ring-1 ring-slate-200">
             {mode === "create" ? (
               <button
@@ -1961,7 +1961,7 @@ export function ProjectEditorForm({
                     <span className="block text-sm font-extrabold">
                       {isPublic ? "공개 등록" : "비공개 초안 저장"}
                     </span>
-                    <span className="mt-1 block text-xs font-medium leading-5 text-slate-500">
+                    <span className="mt-1 block text-xs font-medium leading-5 text-slate-700">
                       {isPublic
                         ? "등록하면 프로젝트 모음에 공개 발행됩니다."
                         : "새 초안을 발행하지 않고 내 프로젝트 모음에만 저장합니다."}
@@ -2109,7 +2109,7 @@ export function ProjectEditorForm({
               </button>
             </div>
           </div>
-        </aside>
+        </div>
       </form>
 
       <ProjectEditorErrorDialog

@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:analytics": "node --test tests/analytics/*.test.mts",
+    "test:contract": "node --test tests/contract/*.test.mts",
     "storybook": "node .storybook/run.mjs dev",
     "build-storybook": "node .storybook/run.mjs build",
     "test:storybook": "node .storybook/run.mjs test",

@@ -14,7 +14,7 @@ Tim3208 작성 규칙:
 
 ## 2. 수용 기준 및 검증 증빙 (Acceptance & Evidence)
 - **검증 환경 라벨 (실제 실행 항목만 체크):**
-  - `[ ]` 자동 검사 (`npx tsc --noEmit --incremental false`, `npm run lint`, `npm run test:analytics`, `npm run build`)
+  - `[ ]` 자동 검사 (`npx tsc --noEmit --incremental false`, `npm run lint`, `npm run test:analytics`, `npm run test:contract`, `npm run build`)
   - `[ ]` Storybook 검증 (`npm run test:storybook`, `npm run test:visual`, `npm run build-storybook`)
   - `[ ]` 로컬 Mock API (`NEXT_PUBLIC_USE_MOCK_API=true`, 실서버 동작 미검증)
   - `[ ]` 실제 백엔드 API / Google OAuth / 학교 메일 서버 확인
