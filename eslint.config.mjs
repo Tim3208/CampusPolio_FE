@@ -13,6 +13,7 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     ".storybook/public/mockServiceWorker.js",
+    ".pr-evidence-tmp/**",
   ]),
 ]);
 

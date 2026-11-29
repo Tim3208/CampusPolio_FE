@@ -16,6 +16,8 @@ Next.js App Router, React, TypeScript, Tailwind CSS와 shadcn/ui 기반 공통 �
 | [FE 역제안 API 계약안](docs/ai/api-contract-proposal.md) | 미확정 계약의 FE 추천안, 현재 서버 동작 확인 결과, BE 회신 양식 |
 | [설계 문서 안내](docs/ai/README.md) | UI/UX 작업 계획과 시안의 위치·선택 상태 |
 | [Storybook 사용 안내](docs/ai/storybook-guide.md) | 설치·상태 스토리·Mock·동작 테스트와 개발 확인 기록 |
+| [Draft PR 작업 안내](docs/ai/draft-pr-workflow.md) | `Tim3208` 전용 Draft PR 흐름·차등 증빙·독립 Diff 감사 규칙 |
+| [PR 증빙 도구 안내](scripts/pr-evidence/README.md) | `pr:meta`·`pr:draft-prompt`·`pr:apply-body`·`pr:audit`·`pr:capture` 사용법 |
 
 ## 개발 실행
 
@@ -114,6 +116,18 @@ npm run build-storybook
 
 ```sh
 npm run start
+```
+
+`Tim3208` 본인 작업의 Draft PR 메타 집계·증빙 촬영·업로드·독립 Diff 감사 명령은 다음과 같다. 다른 팀원 작업에는 강제하지 않으며 상세 절차는 [Draft PR 작업 안내](docs/ai/draft-pr-workflow.md)와 [PR 증빙 도구 안내](scripts/pr-evidence/README.md)를 따른다.
+
+```sh
+npm run pr:meta
+npm run pr:draft-prompt -- --copy
+npm run pr:apply-body -- --pr <PR번호> --from-clipboard
+npm run pr:audit -- --engine auto --effort high --pr <PR번호>
+npm run pr:capture -- --url http://127.0.0.1:3000 --routes / --label to-be --out .pr-evidence-tmp/pr-<PR번호>
+npm run pr:evidence:upload -- --dir .pr-evidence-tmp/pr-<PR번호> --pr <PR번호>
+npm run pr:evidence:prune -- --dry-run
 ```
 
 ## 코드 구조
