@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite";
 import { getRouter } from "@storybook/nextjs-vite/navigation.mock";
 import { expect, userEvent, waitFor, within } from "storybook/test";
+import { apiRequest } from "@/shared/api";
 import { AppHeader } from "./app-header";
 import { headerRequests, headerUserHandlers, releaseHeaderUser, resetHeaderRequests } from "./app-header.story-helpers";
 
@@ -93,7 +94,44 @@ export const AlternatePath: Story = {
     await expect(headerRequests).toHaveLength(1);
   },
 };
-
-
-
-
+export const AccessTokenRefreshSuccess: Story = {
+  parameters: { msw: { handlers: headerUserHandlers("expired-then-refreshed") } },
+  /** 초기 사용자 조회가 ACCESS_TOKEN_EXPIRED일 때 POST /api/auth/refresh 후 1회 재시도하여 로그인 UI를 표시한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    if (window.innerWidth < 768) await expect(await canvas.findByRole("button", { name: "계정 메뉴" })).toBeVisible();
+    else await expect(await canvas.findByRole("link", { name: "마이페이지" })).toHaveAttribute("href", "/mypage");
+    await expect(headerRequests).toEqual([
+      { method: "GET", pathname: "/api/users/me", query: "", body: "", credentials: "include" },
+      { method: "POST", pathname: "/api/auth/refresh", query: "", body: "", credentials: "include" },
+      { method: "GET", pathname: "/api/users/me", query: "", body: "", credentials: "include" },
+    ]);
+  },
+};
+export const SessionExpiredReset: Story = {
+  parameters: { msw: { handlers: headerUserHandlers("session-expired-after-login") } },
+  /** 화면 내 요청에서 Refresh 401이 반환되면 경로 이동 없이도 헤더가 즉시 비로그인 상태로 초기화된다. */
+  render: () => (
+    <>
+      <AppHeader />
+      <button
+        type="button"
+        onClick={() => {
+          void apiRequest("/api/profile", { method: "PATCH", body: { nickname: "만료테스트" } }).catch(() => {});
+        }}
+      >
+        만료 요청 실행
+      </button>
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    if (window.innerWidth < 768) await expect(await canvas.findByRole("button", { name: "계정 메뉴" })).toBeVisible();
+    else await expect(await canvas.findByRole("link", { name: "마이페이지" })).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "만료 요청 실행" }));
+    await waitFor(/** Refresh 401 후 로그인 링크로 즉시 전환되는지 확인한다. */ () => {
+      expect(canvas.getAllByRole("link", { name: "로그인" })[0]).toBeVisible();
+    });
+    expect(canvas.queryByRole("link", { name: "마이페이지" })).not.toBeInTheDocument();
+  },
+};

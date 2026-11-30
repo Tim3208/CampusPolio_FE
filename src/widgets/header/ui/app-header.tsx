@@ -3,10 +3,11 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CircleUserRound, FolderArchive, Images, Search, Settings, Upload } from "lucide-react";
 
 import { getCurrentUser } from "@/entities/user";
+import { subscribeAuthSession } from "@/shared/api";
 import { appRoutes } from "@/shared/config";
 import { Button } from "@/shared/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/shared/ui/dropdown-menu";
@@ -31,23 +32,41 @@ async function getIsLoggedIn() {
 export function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
+  const authCheckRequestId = useRef(0);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [searchKeyword, setSearchKeyword] = useState("");
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
 
   useEffect(() => {
-    let ignore = false;
+    const requestId = authCheckRequestId.current + 1;
+    authCheckRequestId.current = requestId;
 
     getIsLoggedIn().then((nextIsLoggedIn) => {
-      if (!ignore) {
+      if (authCheckRequestId.current === requestId) {
         setIsLoggedIn(nextIsLoggedIn);
       }
     });
 
     return () => {
-      ignore = true;
+      if (authCheckRequestId.current === requestId) {
+        authCheckRequestId.current += 1;
+      }
     };
   }, [pathname]);
+
+  useEffect(() => {
+    return subscribeAuthSession((event) => {
+      authCheckRequestId.current += 1;
+
+      if (event.type === "authenticated") {
+        setIsLoggedIn(true);
+        return;
+      }
+
+      setIsLoggedIn(false);
+      setIsAccountMenuOpen(false);
+    });
+  }, []);
 
   useEffect(() => {
     const desktopQuery = window.matchMedia("(min-width: 48rem)");

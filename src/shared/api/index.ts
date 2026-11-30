@@ -1,3 +1,11 @@
+export {
+  notifyAuthSessionAuthenticated,
+  notifyAuthSessionCleared,
+  subscribeAuthSession,
+  type AuthSessionClearReason,
+  type AuthSessionEvent,
+  type AuthSessionListener,
+} from "./auth-session"
 export { apiRequest, type ApiRequestInit } from "./client"
 export {
   extractAccessTokenCookiePair,

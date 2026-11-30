@@ -1,4 +1,9 @@
-import { authApiPaths, mockConfig, type AuthMockState } from "@/shared/config"
+import {
+  authApiPaths,
+  authErrorCodes,
+  mockConfig,
+  type AuthMockState,
+} from "@/shared/config"
 
 import { extractAccessTokenCookiePair } from "./cookie"
 import {
@@ -337,14 +342,23 @@ function resolveMockActor(headers?: HeadersInit): MockSessionActor | null {
 
 /**
  * 보호 동작에서 로그인 사용자를 확인하고 비로그인이면 401 오류를 던진다.
+ * 만료 시뮬레이션 토큰(`mock-expired`)은 `ACCESS_TOKEN_EXPIRED`로 응답한다.
  * @param headers 요청 headers
  * @returns 로그인된 Mock 사용자
  */
 function requireMockActor(headers?: HeadersInit): MockSessionActor {
+  if (extractMockAccessTokenValue(headers) === "mock-expired") {
+    throwMockApiError(
+      401,
+      authErrorCodes.accessTokenExpired,
+      "액세스 토큰이 만료되었습니다."
+    )
+  }
+
   const actor = resolveMockActor(headers)
 
   if (!actor) {
-    throwMockApiError(401, "UNAUTHORIZED", "로그인이 필요합니다.")
+    throwMockApiError(401, authErrorCodes.unauthorized, "로그인이 필요합니다.")
   }
 
   return actor
@@ -985,6 +999,37 @@ export function resolveMockApiExecution<TData>(
       issuedAccessToken,
       response: {
         data: loggedInUser as TData,
+        success: true,
+      },
+    }
+  }
+
+  if (url.pathname === authApiPaths.refresh && normalizedMethod === "POST") {
+    const incomingToken = extractMockAccessTokenValue(headers)
+    const actor =
+      incomingToken === "mock-expired"
+        ? resolveMockUserById(1)
+        : resolveMockActor(headers)
+
+    if (!actor) {
+      throwMockApiError(
+        401,
+        authErrorCodes.authRequired,
+        "로그인이 만료되었습니다."
+      )
+    }
+
+    if (incomingToken && store.issuedSessions.has(incomingToken)) {
+      store.loggedOutTokens.add(incomingToken)
+      store.issuedSessions.delete(incomingToken)
+    }
+
+    const issuedAccessToken = issueUniqueMockSessionToken(actor.id)
+
+    return {
+      issuedAccessToken,
+      response: {
+        data: actor as TData,
         success: true,
       },
     }
