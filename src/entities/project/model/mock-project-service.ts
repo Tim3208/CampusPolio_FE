@@ -974,7 +974,7 @@ function extractUploadedFile(body: unknown): UploadedFileLike | undefined {
  * @param projectId 대상 프로젝트 ID
  * @param url 요청 URL
  * @param body 요청 본문
- * @returns 발급된 파일 ID와 5분 유효 서명 URL
+ * @returns 발급된 파일 ID와 30분 유효 서명 URL
  */
 function uploadProjectFile(projectId: number, url: URL, body: unknown) {
   const store = getMockProjectStore()
@@ -1014,7 +1014,7 @@ function uploadProjectFile(projectId: number, url: URL, body: unknown) {
   const fileId = store.nextFileId
   store.nextFileId += 1
   const encodedName = encodeURIComponent(formFile.name || "upload.png")
-  const fileUrl = `https://campus-polio.local/mock-s3/projects/${projectId}/files/${fileId}/${encodedName}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=mock`
+  const fileUrl = `https://campus-polio.local/mock-s3/projects/${projectId}/files/${fileId}/${encodedName}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=mock`
   const currentFiles = store.projectFiles.get(projectId) ?? []
 
   store.projectFiles.set(projectId, [

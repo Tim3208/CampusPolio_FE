@@ -7,7 +7,7 @@ export const MAX_PROJECT_TITLE_LENGTH = 255
 export const MAX_PROJECT_DESCRIPTION_LENGTH = 1000
 export const MAX_PROJECT_CONTENT_LENGTH = 50000
 export const MIN_PROJECT_PUBLISH_CONTENT_LENGTH = 30
-export const MAX_PROJECT_THUMBNAIL_LENGTH = 500
+export const MAX_PROJECT_THUMBNAIL_LENGTH = 4096
 export const MAX_PROJECT_TAG_COUNT = 10
 export const MAX_PROJECT_TAG_LENGTH = 10
 export const MAX_PROJECT_FILE_SIZE_BYTES = 100 * 1024 * 1024
@@ -24,6 +24,7 @@ export type ProjectWriteField =
 
 export type ProjectWriteValidationOptions = {
   knownEphemeralUrls?: ReadonlySet<string>
+  knownNonThumbnailEphemeralUrls?: ReadonlySet<string>
   preservedOriginalThumbnail?: string
 }
 
@@ -709,8 +710,147 @@ export function isValidProjectThumbnailReference(value: string): boolean {
   }
 }
 
+const signatureOnlyParamNames = new Set([
+  ...explicitPresignedParamNames,
+  "awsaccesskeyid",
+  "signature",
+  "expires",
+  "sig",
+  "se",
+  "sp",
+  "sv",
+])
+
 /**
- * 쓰기 대상 필드들에 영구 저장값을 복원할 수 없는 임시 URL이 포함되어 있는지 검사한다.
+ * 프리사인드 서명 URL에서 서명·만료 전용 쿼리 파라미터만 제외하고
+ * `origin + pathname + 정렬된 비-서명 쿼리` 식별 문자열을 만든다.
+ * @param singleUrl 정규화할 프리사인드 URL
+ * @returns 동일 객체 비교용 정규화 식별자
+ */
+function toPresignedObjectIdentity(singleUrl: string): string | null {
+  try {
+    const parsed = new URL(singleUrl, "https://campus-polio.local")
+    const nonSignatureParams: Array<[string, string]> = []
+
+    for (const [key, val] of parsed.searchParams.entries()) {
+      if (!signatureOnlyParamNames.has(key.toLowerCase())) {
+        nonSignatureParams.push([key, val])
+      }
+    }
+
+    nonSignatureParams.sort(([aKey, aVal], [bKey, bVal]) =>
+      aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey)
+    )
+
+    const normalizedSearch = new URLSearchParams(nonSignatureParams).toString()
+    return `${parsed.origin}${parsed.pathname}${normalizedSearch ? `?${normalizedSearch}` : ""}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 두 URL이 동일한 파일 객체를 가리키는지 판별한다.
+ * 둘 다 클라우드 프리사인드 서명 URL(`X-Amz-*` 등)인 경우 서명·만료 전용 query 차이만
+ * 무시하고 `origin + pathname + 비-서명 query` 일치로 동일 스토리지 객체를 식별한다.
+ * @param firstUrl 비교할 첫 번째 URL
+ * @param secondUrl 비교할 두 번째 URL
+ * @returns 동일 파일 주소로 볼 수 있으면 true
+ */
+export function isSameProjectStorageAssetUrl(
+  firstUrl: string,
+  secondUrl: string
+): boolean {
+  const firstTrimmed = firstUrl.trim()
+  const secondTrimmed = secondUrl.trim()
+
+  if (!firstTrimmed || !secondTrimmed) {
+    return false
+  }
+
+  if (normalizeComparableUrl(firstTrimmed) === normalizeComparableUrl(secondTrimmed)) {
+    return true
+  }
+
+  if (
+    !hasPresignedQueryInSingleUrl(firstTrimmed) ||
+    !hasPresignedQueryInSingleUrl(secondTrimmed)
+  ) {
+    return false
+  }
+
+  const firstIdentity = toPresignedObjectIdentity(firstTrimmed)
+  const secondIdentity = toPresignedObjectIdentity(secondTrimmed)
+
+  return Boolean(firstIdentity && firstIdentity === secondIdentity)
+}
+
+/**
+ * 대표 이미지 값이 `CONTENT_IMAGE` 등 비-대표 이미지 업로드로 발급된 임시 URL과 일치하는지 판별한다.
+ * @param value 검사할 대표 이미지 URL
+ * @param knownNonThumbnailEphemeralUrls 비-대표 이미지 업로드로 확인된 URL 집합
+ * @returns 비-대표 이미지 임시 URL과 일치하면 true
+ */
+function matchesKnownNonThumbnailEphemeralUrl(
+  value: string,
+  knownNonThumbnailEphemeralUrls?: ReadonlySet<string>
+): boolean {
+  if (!knownNonThumbnailEphemeralUrls || knownNonThumbnailEphemeralUrls.size === 0) {
+    return false
+  }
+
+  const trimmed = value.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  const candidates = [trimmed]
+  const singleDecoded = decodeHtmlEntitiesSinglePass(trimmed)
+  if (singleDecoded !== trimmed) {
+    candidates.push(singleDecoded)
+  }
+
+  for (const candidate of candidates) {
+    for (const knownUrl of knownNonThumbnailEphemeralUrls) {
+      if (isSameProjectStorageAssetUrl(candidate, knownUrl)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+/**
+ * 문자열에 서버가 저장·재조회할 수 없는 브라우저 로컬 임시 URL(`blob:` 또는 `data:`)이
+ * 포함되어 있는지 판별한다.
+ * @param value 검사할 URL 또는 텍스트
+ * @returns 브라우저 로컬 임시 스킴이 포함되면 true
+ */
+function containsLocalTransientUrl(value: string): boolean {
+  const trimmed = value.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  const singleDecoded = decodeHtmlEntitiesSinglePass(trimmed)
+
+  return (
+    /^(?:blob|data):/i.test(singleDecoded) ||
+    /\bblob:(?:https?:\/\/|null\/)[^\s"'<>)\]]+/i.test(singleDecoded) ||
+    /\bdata:(?:image|application|video|audio|text)\/[a-z0-9.+-]+(?:;[a-z0-9=+-]+)*,/i.test(
+      singleDecoded
+    )
+  )
+}
+
+/**
+ * 쓰기 대상 필드들에 원본 저장값을 보존할 수 없는 임시 URL이 포함되어 있는지 검사한다.
+ * 대표 이미지(`thumbnail`)는 백엔드가 S3 경로로 저장하고 조회 시 30분마다 프리사인드 URL을
+ * 갱신하므로 브라우저 로컬 스킴(`blob:`, `data:`)과 `CONTENT_IMAGE` 등 비-대표 이미지 업로드 URL만 차단하고,
+ * 본문 등 나머지 필드는 본문 이미지 갱신 로직이 확정되기 전까지 임시 서명 URL 유입을 계속 차단한다.
  * @param input 제목, 설명, 본문, 썸네일, 태그 및 알려진 임시 URL 집합
  * @returns 발견된 원본 보존 불가 사유 또는 null
  */
@@ -721,11 +861,22 @@ export function findUnrestorableProjectOriginIssue(input: {
   thumbnail: string
   tags?: ReadonlyArray<string>
   knownEphemeralUrls?: ReadonlySet<string>
+  knownNonThumbnailEphemeralUrls?: ReadonlySet<string>
 }): ProjectOriginIssue | null {
-  const { content, description, knownEphemeralUrls, tags, thumbnail, title } =
-    input
+  const {
+    content,
+    description,
+    knownEphemeralUrls,
+    knownNonThumbnailEphemeralUrls,
+    tags,
+    thumbnail,
+    title,
+  } = input
 
-  if (containsEphemeralProjectAssetReference(thumbnail, knownEphemeralUrls)) {
+  if (
+    containsLocalTransientUrl(thumbnail) ||
+    matchesKnownNonThumbnailEphemeralUrl(thumbnail, knownNonThumbnailEphemeralUrls)
+  ) {
     return "thumbnail-ephemeral"
   }
 
@@ -911,10 +1062,20 @@ export function validateProjectWritePayload(
     }
   }
 
+  if (containsLocalTransientUrl(input.thumbnail)) {
+    return {
+      ok: false,
+      field: "thumbnail",
+      code: "INVALID_REQUEST",
+      message:
+        "대표 이미지에 브라우저 임시 주소(blob/data)는 저장할 수 없습니다. 대표 이미지 파일을 업로드하거나 유효한 이미지 주소를 입력해주세요.",
+    }
+  }
+
   if (
-    containsEphemeralProjectAssetReference(
+    matchesKnownNonThumbnailEphemeralUrl(
       input.thumbnail,
-      options.knownEphemeralUrls
+      options.knownNonThumbnailEphemeralUrls
     )
   ) {
     return {
@@ -922,7 +1083,7 @@ export function validateProjectWritePayload(
       field: "thumbnail",
       code: "INVALID_REQUEST",
       message:
-        "대표 이미지가 만료되는 임시 URL 상태여서 원래 저장값을 보존할 수 없습니다. 영구 참조 가능한 이미지 주소를 확인하기 전에는 전체 저장을 중단합니다.",
+        "본문·첨부용으로 업로드한 임시 파일 주소는 대표 이미지로 저장할 수 없습니다. 대표 이미지 파일 업로드를 사용하거나 유효한 대표 이미지 주소를 입력해주세요.",
     }
   }
 
@@ -935,7 +1096,7 @@ export function validateProjectWritePayload(
         field: "thumbnail",
         code: "PROJECT_THUMBNAIL_REQUIRED",
         message:
-          "공개 등록하려면 영구 저장 가능한 대표 이미지 주소가 필요합니다. 새로 업로드한 5분 미리보기 URL만으로는 영구 발행할 수 없습니다.",
+          "공개 등록하려면 대표 이미지 주소가 필요합니다. 대표 이미지 파일을 업로드하거나 이미지 주소를 입력해주세요.",
       }
     }
 
@@ -944,7 +1105,7 @@ export function validateProjectWritePayload(
       field: "thumbnail",
       code: "INVALID_REQUEST",
       message:
-        "대표 이미지 주소에 공백만 입력할 수 없습니다. 주소를 비우거나 올바른 영구 이미지 주소를 입력해주세요.",
+        "대표 이미지 주소에 공백만 입력할 수 없습니다. 주소를 비우거나 올바른 이미지 주소를 입력해주세요.",
     }
   }
 
@@ -963,7 +1124,7 @@ export function validateProjectWritePayload(
       ok: false,
       field: "thumbnail",
       code: "INVALID_REQUEST",
-      message: `대표 이미지 주소는 잘라내지 않으며 최대 ${MAX_PROJECT_THUMBNAIL_LENGTH}자 이하여야 합니다.`,
+      message: `대표 이미지 주소는 잘라내지 않으며 최대 ${MAX_PROJECT_THUMBNAIL_LENGTH.toLocaleString("ko-KR")}자 이하여야 합니다.`,
     }
   }
 
@@ -973,7 +1134,7 @@ export function validateProjectWritePayload(
       field: "thumbnail",
       code: "PROJECT_THUMBNAIL_REQUIRED",
       message:
-        "공개 등록하려면 영구 저장 가능한 대표 이미지 주소가 필요합니다. 새로 업로드한 5분 미리보기 URL만으로는 영구 발행할 수 없습니다.",
+        "공개 등록하려면 대표 이미지 주소가 필요합니다. 대표 이미지 파일을 업로드하거나 이미지 주소를 입력해주세요.",
     }
   }
 

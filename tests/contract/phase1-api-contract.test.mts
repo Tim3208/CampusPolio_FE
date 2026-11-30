@@ -127,6 +127,7 @@ const {
   publishProject,
   searchProjects,
   updateProject,
+  isSameProjectStorageAssetUrl,
   validateProjectUploadImageFile,
   validateProjectWritePayload,
 } = await import("../../src/entities/project/index.ts");
@@ -387,7 +388,11 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     false
   );
   assert.equal(
-    validateProjectWritePayload({ ...validBase, thumbnail: "https://ex.co/" + "a".repeat(487) }, "update").ok,
+    validateProjectWritePayload({ ...validBase, thumbnail: "https://ex.co/" + "a".repeat(4082) }, "update").ok,
+    true
+  );
+  assert.equal(
+    validateProjectWritePayload({ ...validBase, thumbnail: "https://ex.co/" + "a".repeat(4083) }, "update").ok,
     false
   );
 
@@ -437,9 +442,13 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
   assert.equal(noThumbPublish.ok, false);
   if (!noThumbPublish.ok) assert.equal(noThumbPublish.code, "PROJECT_THUMBNAIL_REQUIRED");
 
-  // 다섯 필드 전체에서 5분 임시 서명 URL 및 알려진 임시 URL 유입 차단 (평문·일반 링크·참조형·HTML 엔티티 포함)
+  // 대표 이미지(`thumbnail`)는 백엔드가 S3 경로로 저장·30분마다 갱신(최대 4,096자)하므로 프리사인드 URL 저장·발행을 허용하고,
+  // 서버가 저장할 수 없는 로컬 스킴(`blob:`, `data:`)만 차단한다.
+  // 본문(`content`)·설명·제목·태그는 본문 이미지 갱신 계약 확정 전까지 서명·임시 URL 유입을 계속 차단한다.
   const signedUrl =
-    "https://bucket.s3.amazonaws.com/a.png?part=1&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=1";
+    "https://bucket.s3.amazonaws.com/a.png?part=1&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=1";
+  const longPresignedThumbnailUrl =
+    `https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/thumb.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Security-Token=${"t".repeat(700)}&X-Amz-Signature=${"s".repeat(64)}`;
   const ampEncodedSignedUrl = signedUrl.replaceAll("&", "&amp;");
   const numEncodedSignedUrl = signedUrl.replaceAll("&", "&#38;");
   const hexEncodedSignedUrl = signedUrl.replaceAll("&", "&#x26;");
@@ -453,14 +462,73 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     "https://cdn.example.com/file.png?signature=abc&redirect=https://app.example.com/next&expires=123";
   const semiHttpsComboUrl =
     "https://cdn.example.com/file.png?signature=abc&next=x;https://app.example.com/cb&expires=123";
-  const knownSet = new Set([knownOnlyUrl, knownPrefixUrl, knownBangUrl, signedUrl]);
+  const knownSet = new Set([knownOnlyUrl, knownPrefixUrl, knownBangUrl, signedUrl, longPresignedThumbnailUrl]);
+
+  for (const allowedThumbnail of [signedUrl, longPresignedThumbnailUrl]) {
+    const thumbUpdate = validateProjectWritePayload(
+      { ...validBase, thumbnail: allowedThumbnail },
+      "update",
+      { knownEphemeralUrls: knownSet }
+    );
+    assert.equal(thumbUpdate.ok, true);
+    const thumbPublish = validateProjectWritePayload(
+      { ...validBase, thumbnail: allowedThumbnail },
+      "publish",
+      { knownEphemeralUrls: knownSet }
+    );
+    assert.equal(thumbPublish.ok, true);
+    if (thumbPublish.ok) {
+      assert.equal(thumbPublish.payload.thumbnail, allowedThumbnail);
+    }
+  }
+
+  // 비-대표 이미지(CONTENT_IMAGE 등)로 업로드된 임시 URL은 대표 이미지 필드에 붙여넣어도 차단된다.
+  const contentOnlyUploadUrl =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/body-only.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=bodyonly";
+  const nonThumbSet = new Set([contentOnlyUploadUrl]);
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: contentOnlyUploadUrl },
+      "update",
+      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: contentOnlyUploadUrl },
+      "publish",
+      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+    ).ok,
+    false
+  );
+
+  // 같은 S3 객체라도 발급 시각·서명이 다른 프리사인드 URL 쌍은 동일 스토리지 파일로 식별한다.
+  assert.equal(
+    isSameProjectStorageAssetUrl(
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/thumb.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261130T090000Z&X-Amz-Signature=sigA",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/thumb.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261130T092500Z&X-Amz-Signature=sigB"
+    ),
+    true
+  );
+  assert.equal(
+    isSameProjectStorageAssetUrl(
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/thumb.png?X-Amz-Signature=sigA",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/other.png?X-Amz-Signature=sigA"
+    ),
+    false
+  );
+  assert.equal(
+    isSameProjectStorageAssetUrl(
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/preview.png?uploaded=900&X-Amz-Signature=sigA",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/preview.png?uploaded=903&X-Amz-Signature=sigB"
+    ),
+    false
+  );
 
   for (const badPayload of [
-    { ...validBase, thumbnail: signedUrl },
-    { ...validBase, thumbnail: ampEncodedSignedUrl },
-    { ...validBase, thumbnail: parenDispositionSignedUrl },
-    { ...validBase, thumbnail: nestedRedirectComboUrl },
-    { ...validBase, thumbnail: knownPrefixUrl },
+    { ...validBase, thumbnail: "blob:https://campuspolio.example/abc-123" },
+    { ...validBase, thumbnail: "data:image/png;base64,iVBORw0KGgo=" },
     { ...validBase, content: `본문 평문 주소 ${signedUrl} 포함` },
     { ...validBase, content: `괄호 쿼리 평문 ${parenDispositionSignedUrl} 포함` },
     { ...validBase, content: `중첩 URL 쿼리 평문 ${nestedRedirectComboUrl} 포함` },
@@ -471,7 +539,6 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     { ...validBase, content: `![느낌표 등록 주소](${knownBangUrl}) 포함` },
     { ...validBase, content: `느낌표 등록 평문 ${knownBangUrl} 포함` },
     { ...validBase, content: `괄호 감싼 느낌표 등록 (${knownBangUrl}). 포함` },
-    { ...validBase, thumbnail: knownBangUrl },
     { ...validBase, content: `[첨부 열기](${signedUrl}) 일반 링크 포함` },
     { ...validBase, content: `[엔티티 링크](${ampEncodedSignedUrl}) 포함` },
     { ...validBase, content: `[숫자 엔티티](${numEncodedSignedUrl}) 포함` },

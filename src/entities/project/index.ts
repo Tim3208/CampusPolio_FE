@@ -19,6 +19,7 @@ export {
   findUnrestorableProjectOriginIssue,
   isEphemeralProjectAssetUrl,
   isProjectOwner,
+  isSameProjectStorageAssetUrl,
   isValidProjectThumbnailReference,
   MAX_PROJECT_CONTENT_LENGTH,
   MAX_PROJECT_DESCRIPTION_LENGTH,

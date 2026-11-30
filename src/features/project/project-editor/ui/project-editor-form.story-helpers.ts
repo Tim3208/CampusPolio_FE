@@ -8,6 +8,7 @@ import {
   editorUser,
   ephemeralSignedPreviewUrl,
   permanentThumbnailFixture,
+  presignedThumbnailEditorProject,
   publishableContentFixture,
   unrestorableEditorProject,
   type EditorScenario,
@@ -139,6 +140,9 @@ export const editorHandlers = [
     if (current.scenario === "load-not-found") return errorResponse(404, "PROJECT_NOT_FOUND", "프로젝트를 찾을 수 없습니다.");
     if (current.scenario === "ephemeral-origin") {
       return HttpResponse.json({ success: true, data: unrestorableEditorProject });
+    }
+    if (current.scenario === "presigned-thumbnail-origin") {
+      return HttpResponse.json({ success: true, data: presignedThumbnailEditorProject });
     }
     if (current.scenario === "legacy-tags-preserved") {
       return HttpResponse.json({

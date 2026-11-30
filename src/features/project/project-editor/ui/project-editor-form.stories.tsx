@@ -11,6 +11,7 @@ import {
   editorProjectFiles,
   editorProjectId,
   editorScenarios,
+  ephemeralSignedPreviewUrl,
   maxEditorFileBytes,
   permanentThumbnailFixture,
   publishableContentFixture,
@@ -58,7 +59,7 @@ const meta = {
   },
   parameters: {
     layout: "fullscreen", msw: { handlers: editorHandlers },
-    docs: { story: { inline: false, height: "800px" }, description: { component: "백엔드 1차 변경 계약(다섯 필드 전체 저장·단일 publish, OWNER 확인, 목적별 이미지 업로드 ?purpose=..., 파일 목록 복원·서버 삭제, 5분 임시 URL 유입 차단)을 적용한 ProjectEditorForm 스토리입니다." } },
+    docs: { story: { inline: false, height: "800px" }, description: { component: "백엔드 1차·2차 변경 계약(다섯 필드 전체 저장·단일 publish, OWNER 확인, 목적별 이미지 업로드 ?purpose=..., 대표 이미지 4,096자·프리사인드 자동 반영/30분 갱신, 파일 목록 복원·서버 삭제, 본문 임시 URL 유입 차단)을 적용한 ProjectEditorForm 스토리입니다." } },
   },
   /** 스토리/Controls 전환마다 독립된 요청·지연 세션을 사용한다. */
   beforeEach(context) {
@@ -218,7 +219,7 @@ export const EditSave: Story = {
 
 export const UnrestorableOriginBlocked: Story = {
   args: { mode: "edit", scenario: "ephemeral-origin" },
-  /** 만료형 서명 URL만 남아 원본 저장값을 복원할 수 없는 기존 글은 전체 저장 요청 전에 멈추고 안내한다. */
+  /** 본문에 만료형 서명 URL이 남아 원본 저장값을 복원할 수 없는 기존 글은 전체 저장 요청 전에 멈추고 안내한다. */
   async play({ canvasElement }) {
     if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
@@ -226,14 +227,67 @@ export const UnrestorableOriginBlocked: Story = {
     await expect(canvas.getByText(/임시 표시용 이미지 URL이 감지되어/)).toBeVisible();
     const requestCountBeforeSave = getEditorRequests().length;
     await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
-    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveAttribute("aria-invalid", "true");
+    await expect(canvas.getByRole("status")).toHaveTextContent(/본문에 만료되는 임시 이미지·파일 URL이 포함되어 있어/);
     await expect(getEditorRequests()).toHaveLength(requestCountBeforeSave);
     await expect(getRouter().push).not.toHaveBeenCalled();
   },
 };
 
+export const EditPresignedThumbnailSaved: Story = {
+  args: { mode: "edit", scenario: "presigned-thumbnail-origin" },
+  /** 조회 응답의 대표 이미지가 30분 프리사인드 URL이어도 경고 없이 기존 값을 보존하며 수정 저장(PATCH)에 성공한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const title = await canvas.findByDisplayValue(editorProject.title);
+    await expect(canvas.queryByText(/임시 표시용 이미지 URL이 감지되어/)).not.toBeInTheDocument();
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue(ephemeralSignedPreviewUrl);
+    await userEvent.clear(title);
+    await userEvent.type(title, "프리사인드 썸네일 보존 수정");
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    await expectSavedRequests([...editInitSequence, `PATCH ${base}`]);
+    await expect(getEditorRequests().at(-1)?.body).toEqual({
+      title: "프리사인드 썸네일 보존 수정",
+      description: editorProject.description,
+      content: editorProject.content,
+      thumbnail: ephemeralSignedPreviewUrl,
+      tags: editorProject.tags,
+    });
+  },
+};
+
+export const ThumbnailUploadPublish: Story = {
+  /** 대표 이미지 파일 업로드(?purpose=THUMBNAIL)만으로 주소가 자동 반영되어 외부 URL 수동 입력 없이 공개 등록(publish)에 성공한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "업로드 대표 이미지 발행");
+    const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
+    await userEvent.click(editor);
+    await userEvent.type(editor, publishableContentFixture);
+    await userEvent.upload(
+      getEditorFileInput(canvasElement, "thumbnail"),
+      new File(["jpeg-bytes"], "대표커버.jpeg", { type: "image/jpeg" }),
+    );
+    const expectedThumbnailUrl = `${ephemeralSignedPreviewUrl}&uploaded=900&name=${encodeURIComponent("대표커버.jpeg")}`;
+    await waitFor(() =>
+      expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue(expectedThumbnailUrl),
+    );
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    await expectSavedRequests([
+      "POST /api/projects",
+      `POST ${base}/files?purpose=THUMBNAIL`,
+      `POST ${base}/publish`,
+    ]);
+    await expect(getEditorRequests().at(-1)?.body).toMatchObject({
+      title: "업로드 대표 이미지 발행",
+      thumbnail: expectedThumbnailUrl,
+    });
+  },
+};
+
 export const Validation: Story = {
-  /** 제목 trim 기준 255/256자(선행 공백 붙여넣기 무절단 포함), 설명 1,000/1,001자, 썸네일 누락·불완전 URL(`https://`)·500/501자, 본문 공백 제외 29/30자 경계를 요청 직전 검사한다. */
+  /** 제목 trim 기준 255/256자(선행 공백 붙여넣기 무절단 포함), 설명 1,000/1,001자, 썸네일 누락·불완전 URL(`https://`)·4,096/4,097자, 본문 공백 제외 29/30자 경계를 요청 직전 검사한다. */
   async play({ canvasElement }) {
     if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
@@ -283,7 +337,7 @@ export const Validation: Story = {
 
     await userEvent.clear(thumbnailInput);
     await userEvent.click(thumbnailInput);
-    await userEvent.paste("https://example.com/" + "a".repeat(481));
+    await userEvent.paste("https://example.com/" + "a".repeat(4077));
     await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
     await expect(thumbnailInput).toHaveAttribute("aria-invalid", "true");
     await expect(getEditorRequests()).toHaveLength(0);
@@ -461,7 +515,8 @@ export const FilesAllowed: Story = {
       new File(["jpeg-bytes"], "대표이미지.jpeg", { type: "image/jpeg" }),
     );
     await waitFor(() => expect(canvas.getByText(/업로드된 대표 이미지 미리보기: 대표이미지\.jpeg/)).toBeVisible());
-    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue("");
+    const uploadedThumbnailUrl = `${ephemeralSignedPreviewUrl}&uploaded=903&name=${encodeURIComponent("대표이미지.jpeg")}`;
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue(uploadedThumbnailUrl);
 
     const requests = getEditorRequests();
     await expect(requests.filter(({ path }) => path === "/api/projects")).toHaveLength(1);
@@ -480,11 +535,16 @@ export const FilesAllowed: Story = {
     await userEvent.click(canvas.getByRole("button", { name: "같은이름.png (#900) 제거" }));
     await waitFor(() => expect(canvas.queryByRole("button", { name: "같은이름.png (#900) 제거" })).not.toBeInTheDocument());
     await expect(canvas.getByRole("button", { name: "같은이름.png (#901) 제거" })).toBeVisible();
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue(uploadedThumbnailUrl);
     await expect(getEditorRequests().at(-1)).toMatchObject({
       method: "DELETE",
       path: "/api/projects/files/900",
       search: "",
     });
+
+    await userEvent.click(canvas.getByRole("button", { name: "대표이미지.jpeg (#903) 제거" }));
+    await waitFor(() => expect(canvas.queryByRole("button", { name: "대표이미지.jpeg (#903) 제거" })).not.toBeInTheDocument());
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveValue("");
   },
 };
 
@@ -611,10 +671,14 @@ export const DeletePendingDuplicateClickDedup: Story = {
       expect(getEditorRequests().filter(({ method }) => method === "DELETE")).toHaveLength(1),
     );
     await expect(deleteButton).toBeDisabled();
+    await expect(canvas.getByRole("button", { name: "수정 저장" })).toBeDisabled();
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toBeDisabled();
     await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
     await waitFor(() =>
       expect(canvas.queryByText(editorProjectFiles[0].originalName)).not.toBeInTheDocument(),
     );
+    await expect(canvas.getByRole("button", { name: "수정 저장" })).toBeEnabled();
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toBeEnabled();
     await expect(getEditorRequests().filter(({ method }) => method === "DELETE")).toHaveLength(1);
   },
 };
@@ -691,6 +755,7 @@ export const UploadPendingKnownLimitation: Story = {
     await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("대기.png"));
     await waitFor(() => expect(getEditorRequests()).toHaveLength(2));
     await expect(editor).toHaveAttribute("contenteditable", "false");
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toBeDisabled();
     for (const name of ["제목 삽입", "굵게", "기울임", "목록 삽입", "링크 삽입", "이미지 삽입", "파일 선택", "대표 이미지 파일 업로드", "등록하기", "임시 저장"]) {
       await expect(canvas.getByRole("button", { name })).toBeDisabled();
     }

@@ -155,7 +155,7 @@ npm run build
 | 순서 | 실측과 증거 |
 |---|---|
 | 1. 접근·SSR | 3단계 권한표를 상세와 파일 목록에 각각 적용한다. 주소 직접 진입과 새로고침에서 결과를 비교한다. 브라우저 `/api` rewrite, SSR의 요청별 쿠키 전달, 로그인 전후 공개 검색 `isLiked`를 분리해 확인한다. 프리뷰 CORS 허용은 이번 BE 회신에서 실측 완료다. FE 검증은 실제 프리뷰 주소의 쿠키·rewrite 흐름을 확인한다. |
-| 2. 저장·발행 | 폐기 가능한 테스트 초안에서 PATCH와 publish 본문을 각각 기록한다. `tags` 누락 400 / `[]` 성공, 기존 값 보존, 무썸네일 PATCH의 빈 값 수용, 썸네일 없는 publish 거절, 공백 포함 길이 경계, 미인증 OWNER의 발행 403, MEMBER 쓰기 403을 확인한다. 발행 성공은 확인된 영구 썸네일을 가진 fixture로 수행한다. 준비할 수 없으면 해당 성공 사례만 미검증으로 남긴다. |
+| 2. 저장·발행 | 폐기 가능한 테스트 초안에서 PATCH와 publish 본문을 각각 기록한다. `tags` 누락 400 / `[]` 성공, 기존 값 보존, 무썸네일 PATCH의 빈 값 수용, 썸네일 없는 publish 거절, 공백 포함 길이 경계, 미인증 OWNER의 발행 403, MEMBER 쓰기 403을 확인한다. 발행 성공은 `THUMBNAIL` 업로드 응답의 `fileUrl`을 자동 반영한 뒤 수행하고, 이어서 `GET` 응답에서 30분 갱신된 썸네일 주소로 이미지가 정상 표시되는지 확인한다. |
 | 3. 파일 | 테스트 이미지로 purpose별 multipart 전송·목록 복원·소유자 삭제를 확인한다. 확장자만 바꾼 일반 텍스트와 크기 상한 초과는 서버가 반환한 status/code를 기록한다. 백엔드 직접 요청과 프리뷰 경유 응답을 구분해 중계 계층의 크기 제한을 서버 오류로 오인하지 않는다. MEMBER 삭제는 거절되고 파일이 남아야 한다. |
 | 4. 공개 검색 | 제목만·설명만 일치, 두 태그 모두/하나만 일치, 두 정렬, page 0/-1, size 1/50/0/51을 준비한다. UI가 차단하는 음수·초과값은 테스트 환경 API에 직접 보내 400 코드를 확인한다. 같은 결과의 좋아요 true/false가 계정 전환 뒤 섞이지 않는지 본다. |
 
@@ -202,5 +202,16 @@ npm run build
 
 ### 미실행 항목과 사유 (실서버 통합 분리)
 
-- **5절 ‘실서버 통합’(1-4번 순서, `V-05`):** 미실행. 실제 테스트 백엔드(`NEXT_PUBLIC_USE_MOCK_API=false`)와 역할별 계정(비로그인, 타인, MEMBER, 미인증·인증 OWNER) 및 영구 썸네일이 확인된 폐기 가능 테스트 프로젝트 준비가 필요하므로 로컬 Mock·Storybook 통과를 실서버 통과로 대체하지 않고 별도 통합 단계로 남긴다.
-- **6절 보류 목록:** 영구 이미지 참조(`viewUrl` 등)·S3 직접 업로드, 상세 `status / isPublic / myRole` 기반 기존 DRAFT 발행 복원, 내 프로젝트 페이징·팀원/공개 전환/프로젝트 삭제 등은 후속 백엔드 계약 확정 전까지 보류 상태를 유지한다.
+- **5절 ‘실서버 통합’(1-4번 순서, `V-05`):** 미실행. 실제 테스트 백엔드(`NEXT_PUBLIC_USE_MOCK_API=false`)와 역할별 계정(비로그인, 타인, MEMBER, 미인증·인증 OWNER) 및 폐기 가능 테스트 프로젝트 준비가 필요하므로 로컬 Mock·Storybook 통과를 실서버 통과로 대체하지 않고 별도 통합 단계로 남긴다.
+- **6절 보류 목록:** 본문 이미지(`content`) 30분 만료 갱신(백엔드 수정 진행 중)·CDN/S3 직접 업로드, 상세 `status / isPublic / myRole` 기반 기존 DRAFT 발행 복원, 내 프로젝트 페이징·팀원/공개 전환/프로젝트 삭제 등은 후속 백엔드 계약 확정 전까지 보류 상태를 유지한다.
+
+## 8. 2026-11-30 백엔드 2차 회신 반영 (대표 이미지 4,096자·프리사인드 자동 반영)
+
+- **확정된 백엔드 계약:**
+  - `POST /api/projects/{id}/files?purpose=THUMBNAIL` 응답의 프리사인드 `fileUrl`을 `PATCH`/`publish`의 `thumbnail` 필드에 그대로 전송한다.
+  - 서버 DB는 내부 S3 기준으로 저장하고 조회(`GET`) 시 30분마다 새 프리사인드 URL로 자동 갱신하며, `thumbnail` 길이 상한은 `500`자에서 **`4,096`자**로 확장되었다.
+  - 본문 이미지(`content`)는 30분 만료 갱신 로직이 아직 백엔드에서 수정 중이므로, 완료 회신 전까지 본문 프리사인드 URL 자동 삽입 및 저장 차단을 유지한다.
+- **FE 반영 범위:**
+  - `write-contract.ts`: `MAX_PROJECT_THUMBNAIL_LENGTH = 4096`, `thumbnail` 필드의 프리사인드 URL 허용(`blob:`/`data:` 로컬 임시 스킴만 차단), `content`·`description`·`title`·`tags`의 임시 서명 URL 차단 유지.
+  - `project-editor-form.tsx`: `THUMBNAIL` 업로드 성공 시 `thumbnail` 입력값에 `upload.fileUrl` 자동 반영(업로드만으로 바로 공개 등록 가능), 해당 업로드 파일 삭제 시 일치하는 `thumbnail` 값 정리, 안내 문구에서 내부 enum(`THUMBNAIL`) 및 구 5분 문구 제거.
+  - `editor-error.ts`·`phase1-api-contract.test.mts`·`project-editor-form.stories.tsx`: 4,096자 경계, 업로드 썸네일 즉시 발행(`ThumbnailUploadPublish`), 기존 프리사인드 썸네일 재저장(`EditPresignedThumbnailSaved`), 본문 임시 URL 차단(`UnrestorableOriginBlocked`) 반영.
