@@ -8,6 +8,7 @@ import { getCurrentUser } from "@/entities/user"
 import {
   ApiError,
   getBrowserRefreshSequence,
+  registerMountedScreenOwner,
   seedBrowserAuthActor,
   subscribeAuthSession,
 } from "@/shared/api"
@@ -54,11 +55,31 @@ export function MypageAuthGate({
   const verifyRequestId = useRef(0)
   const gateStateRef = useRef<GateState>("checking")
   const expectedOwnerIdRef = useRef<number | null>(ssrVerifiedUserId)
+  const registeredOwnerIdRef = useRef<number | null>(null)
+  const unregisterOwnerRef = useRef<(() => void) | null>(null)
   const accountSwitchedLockedRef = useRef(false)
   const hasTriggeredInitialServerRefreshRef = useRef(false)
   const [gateState, setGateState] = useState<GateState>("checking")
   const [isSessionExpired, setIsSessionExpired] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
+
+  /** 현재 마이페이지 트리의 소유자 ID를 공통 API 클라이언트에 고정 등록해 하위 폼의 첫 쓰기 요청부터 보호한다. */
+  const bindScreenOwner = useCallback((ownerId: number) => {
+    if (registeredOwnerIdRef.current === ownerId) {
+      return
+    }
+    unregisterOwnerRef.current?.()
+    registeredOwnerIdRef.current = ownerId
+    unregisterOwnerRef.current = registerMountedScreenOwner(ownerId)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      unregisterOwnerRef.current?.()
+      unregisterOwnerRef.current = null
+      registeredOwnerIdRef.current = null
+    }
+  }, [])
 
   /** 상태와 동기화된 ref를 함께 갱신해 비동기 구독 콜백이 최신 가드 상태를 읽게 한다. */
   const updateGateState = useCallback((nextState: GateState) => {
@@ -81,11 +102,14 @@ export function MypageAuthGate({
       if (!accountSwitchedLockedRef.current) {
         if (expectedOwnerIdRef.current === null) {
           expectedOwnerIdRef.current = ssrVerifiedUserId
+          bindScreenOwner(ssrVerifiedUserId)
         } else if (expectedOwnerIdRef.current !== ssrVerifiedUserId) {
           accountSwitchedLockedRef.current = true
           setIsSessionExpired(false)
           updateGateState("account-switched")
           return
+        } else {
+          bindScreenOwner(ssrVerifiedUserId)
         }
       }
     }
@@ -142,6 +166,7 @@ export function MypageAuthGate({
         const didRefreshToken = getBrowserRefreshSequence() > refreshSeqBefore
 
         expectedOwnerIdRef.current = user.id
+        bindScreenOwner(user.id)
         setIsSessionExpired(false)
         updateGateState("allowed")
 
@@ -175,7 +200,9 @@ export function MypageAuthGate({
       }
     }
   }, [
+    bindScreenOwner,
     getLoginRedirectHref,
+    initialSsrAuthState,
     isSsrUnverified,
     retryCount,
     router,

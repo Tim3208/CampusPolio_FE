@@ -331,6 +331,48 @@ export const UnverifiedSsrHoldsChildrenUntilServerRefresh: Story = {
   },
 }
 
+export const SilentCookieSwitchBlocksFirstProfileSave: Story = {
+  parameters: {
+    msw: { handlers: createGateHandlers("cross-tab-account-switch") },
+  },
+  render: () => (
+    <MypageAuthGate initialSsrAuthState={{ status: "authenticated", userId: 1 }}>
+      <main className="space-y-4 p-8">
+        <h1 className="text-xl font-bold text-gray-01">마이페이지 보호 영역</h1>
+        <button
+          type="button"
+          onClick={() => {
+            // BroadcastChannel 알림이 도착하기 전에 쿠키만 계정 B(2)로 바뀐 상태를 재현한다.
+            gateState.activeUserId = 2
+            void apiRequest("/api/profile", {
+              body: { nickname: "계정A입력값" },
+              method: "PATCH",
+            }).catch(() => {})
+          }}
+        >
+          신호 지연 상태에서 프로필 저장
+        </button>
+      </main>
+    </MypageAuthGate>
+  ),
+  /** 계정 전환 알림보다 먼저 프로필 첫 저장이 호출되더라도 PATCH /api/profile 전송 전에 차단하고 계정 변경 안내로 전환한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      await canvas.findByRole("heading", { name: "마이페이지 보호 영역" })
+    ).toBeVisible()
+    await userEvent.click(
+      canvas.getByRole("button", { name: "신호 지연 상태에서 프로필 저장" })
+    )
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "로그인 계정이 변경되었습니다"
+    )
+    expect(
+      gateRequests.some((entry) => entry.pathname === "/api/profile")
+    ).toBe(false)
+  },
+}
+
 export const CrossTabAccountSwitchResetsStaleForm: Story = {
   parameters: {
     msw: { handlers: createGateHandlers("cross-tab-account-switch") },

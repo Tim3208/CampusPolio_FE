@@ -122,6 +122,7 @@ registerModuleHooks({
 const {
   ApiError,
   apiRequest,
+  registerMountedScreenOwner,
   runWithVerifiedBrowserSessionActor,
   subscribeAuthSession,
   verifyActiveBrowserSessionActor,
@@ -1658,7 +1659,7 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
         "end:POST /api/auth/login",
       ])
 
-      // Web Locks 미지원 환경에서는 비-읽기 요청의 자동 Refresh·잠금 없는 쓰기 재전송을 허용하지 않고 원 401 오류로 중단한다.
+      // Web Locks 미지원 환경에서는 비-읽기 요청의 자동 Refresh·잠금 없는 쓰기 재시도를 허용하지 않고 원 401 오류로 중단하되, 유효 세션의 첫 쓰기는 정상 허용한다.
       const originalLocksDescriptor = Object.getOwnPropertyDescriptor(
         Object.getPrototypeOf(navigator),
         "locks"
@@ -1673,6 +1674,15 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           const url = String(input)
           const method = (init?.method ?? "GET").toUpperCase()
           noLocksCalls.push(`${method} ${url}`)
+          if (url === "/api/users/me") {
+            return jsonResponse(200, {
+              data: { email: "userC@syu.ac.kr", id: 3, universityVerified: true },
+              success: true,
+            })
+          }
+          if (url === "/api/projects/first-write") {
+            return jsonResponse(200, { data: { saved: true }, success: true })
+          }
           return jsonResponse(401, {
             code: authErrorCodes.accessTokenExpired,
             message: "만료됨",
@@ -1680,6 +1690,17 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           })
         }
 
+        const firstWriteWithoutLocks = await runWithVerifiedBrowserSessionActor(
+          3,
+          () =>
+            apiRequest<{ saved: boolean }>("/api/projects/first-write", {
+              body: { title: "정상첫쓰기" },
+              method: "POST",
+            })
+        )
+        assert.equal(firstWriteWithoutLocks.data?.saved, true)
+
+        noLocksCalls.length = 0
         await assert.rejects(
           () =>
             apiRequest("/api/profile?no-web-locks=1", {
@@ -1696,6 +1717,127 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           Reflect.deleteProperty(navigator, "locks")
         }
       }
+
+      // 보호 화면 소유자(registerMountedScreenOwner)가 등록된 상태에서는 첫 쓰기 요청도 전송 전에 /api/users/me를 검증해 타 계정 쿠키로의 저장을 원천 차단한다.
+      await withBrowserRuntime(async () => {
+        const unregisterOwner = registerMountedScreenOwner(1)
+        const ownerGuardCalls: string[] = []
+        try {
+          globalThis.fetch = async (input, init) => {
+            const url = String(input)
+            const method = (init?.method ?? "GET").toUpperCase()
+            ownerGuardCalls.push(`${method} ${url}`)
+            if (url === "/api/users/me") {
+              return jsonResponse(200, {
+                data: {
+                  email: "userB@syu.ac.kr",
+                  id: 2,
+                  universityVerified: true,
+                },
+                success: true,
+              })
+            }
+            return jsonResponse(200, { data: { saved: true }, success: true })
+          }
+
+          await assert.rejects(
+            () =>
+              apiRequest("/api/profile", {
+                body: { nickname: "계정A프로필초안" },
+                method: "PATCH",
+              }),
+            (error: unknown) =>
+              error instanceof ApiError &&
+              error.status === 401 &&
+              error.code === authErrorCodes.authRequired
+          )
+          assert.deepEqual(ownerGuardCalls, ["GET /api/users/me"])
+        } finally {
+          unregisterOwner()
+        }
+      })
+
+      // 연속 수명주기 요청(선행 로그인 성공 직후 후행 로그아웃 500 실패)에서도 선행 로그인의 authenticated 이벤트가 누락되지 않고, 로그인 대기 중 발생한 401은 Refresh를 중복 실행하지 않는다.
+      await withBrowserRuntime(async () => {
+        const lifecycleEvents: string[] = []
+        const unsubLifecycle = subscribeAuthSession((event) => {
+          lifecycleEvents.push(
+            event.type === "cleared"
+              ? `cleared:${event.reason}`
+              : `${event.type}:${event.actorId ?? "none"}`
+          )
+        })
+        try {
+          const queuedCalls: string[] = []
+          let releaseLogin!: () => void
+
+          globalThis.fetch = async (input, init) => {
+            const url = String(input)
+            const method = (init?.method ?? "GET").toUpperCase()
+            queuedCalls.push(`${method} ${url}`)
+
+            if (url === authApiPaths.login) {
+              await new Promise<void>((resolve) => {
+                releaseLogin = resolve
+              })
+              return jsonResponse(200, {
+                data: {
+                  email: "userB@syu.ac.kr",
+                  id: 2,
+                  universityVerified: true,
+                },
+                success: true,
+              })
+            }
+
+            if (url === authApiPaths.logout) {
+              return jsonResponse(500, {
+                message: "일시적 서버 오류",
+                success: false,
+              })
+            }
+
+            if (url === "/api/projects/during-login") {
+              return jsonResponse(401, {
+                code: authErrorCodes.accessTokenExpired,
+                message: "이전 토큰 만료",
+                success: false,
+              })
+            }
+
+            return jsonResponse(200, { data: { ok: true }, success: true })
+          }
+
+          const loginTask = apiRequest(authApiPaths.login, {
+            body: { idToken: "token-b" },
+            method: "POST",
+          })
+          await new Promise((resolve) => setTimeout(resolve, 15))
+
+          // 로그인 응답 대기 중 발생한 만료 요청과 뒤이은 실패할 로그아웃 요청
+          const expiredDuringLoginTask = apiRequest(
+            "/api/projects/during-login"
+          )
+          const failingLogoutTask = apiRequest(authApiPaths.logout, {
+            method: "POST",
+          })
+          await new Promise((resolve) => setTimeout(resolve, 15))
+
+          releaseLogin()
+          await loginTask
+          await assert.rejects(() => expiredDuringLoginTask)
+          await assert.rejects(() => failingLogoutTask)
+
+          assert.deepEqual(lifecycleEvents, ["authenticated:2"])
+          assert.equal(
+            queuedCalls.includes("POST /api/auth/refresh"),
+            false,
+            "로그인 배타 잠금 진행 중 들어온 401은 Refresh 네트워크 요청을 전송하지 않아야 합니다."
+          )
+        } finally {
+          unsubLifecycle()
+        }
+      })
     })
   })
 })

@@ -58,6 +58,7 @@ import {
 import { getCurrentUser, type User } from "@/entities/user";
 import {
   ApiError,
+  registerMountedScreenOwner,
   runWithVerifiedBrowserSessionActor,
   seedBrowserAuthActor,
 } from "@/shared/api";
@@ -316,6 +317,12 @@ export function ProjectEditorForm({
 }: ProjectEditorFormProps) {
   const router = useRouter();
   seedBrowserAuthActor(initialUser?.id);
+  useEffect(() => {
+    if (typeof initialUser?.id !== "number") {
+      return;
+    }
+    return registerMountedScreenOwner(initialUser.id);
+  }, [initialUser?.id]);
   const richEditorRef = useRef<RichMarkdownEditorHandle | null>(null);
   const assetInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);

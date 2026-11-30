@@ -46,12 +46,12 @@ type BrowserLockManagerLike = {
 }
 
 const REMOTE_REFRESH_WAIT_TIMEOUT_MS = 3000
-const CROSS_TAB_AUTH_LOCK_NAME = "campuspolio:auth-session-lock"
+const CROSS_TAB_AUTH_LIFECYCLE_LOCK_NAME = "campuspolio:auth-lifecycle-lock"
+const CROSS_TAB_AUTH_REFRESH_LOCK_NAME = "campuspolio:auth-refresh-lock"
 
 let activeBrowserRefreshPromise: Promise<void> | null = null
 let activeBrowserRefreshAbortController: AbortController | null = null
 const remoteRefreshTrackers = new Map<string, ActiveRemoteRefreshTracker>()
-let sawPeerRefreshDuringLocalRefresh = false
 let browserAuthEpoch = 0
 let completedBrowserRefreshSeq = 0
 let knownBrowserActorId: number | null = null
@@ -59,6 +59,12 @@ let lastBrowserWindowRef: unknown = null
 let activeSharedLockLeaseCount = 0
 let tabSharedLockReadyPromise: Promise<void> | null = null
 let releaseTabSharedLock: (() => void) | null = null
+let verifiedActorForCurrentSharedLease: {
+  actorId: number
+  epoch: number
+} | null = null
+let nextMountedScreenOwnerRegistrationId = 1
+const mountedScreenOwners = new Map<number, number>()
 
 /**
  * 특정 송신 탭(`tabId`)의 Refresh 대기 추적기를 지정한 결과로 종료하고 타이머를 정리한다.
@@ -176,8 +182,8 @@ function hasCrossTabAuthLockSupport(): boolean {
 }
 
 /**
- * 로그인·로그아웃·회원탈퇴처럼 쿠키 주체를 변경하는 수명주기 작업을 배타 잠금(`exclusive`) 안에서 실행한다.
- * Web Locks 미지원 구형 환경에서도 명시적 로그인·로그아웃 자체는 동작하되, 쓰기 자동 재시도는 원천 비활성화된다.
+ * 로그인·로그아웃·회원탈퇴처럼 쿠키 주체를 변경하는 수명주기 작업을 `Lifecycle(배타) -> Refresh(배타)` 고정 잠금 순서로 직렬화해 실행한다.
+ * 이를 통해 진행 중인 쓰기·재시도뿐 아니라 자동 토큰 재발급(`POST /api/auth/refresh`)과도 `Set-Cookie`가 절대 겹치지 않게 한다.
  * @param callback 배타 잠금 내부에서 실행할 수명주기 작업
  * @returns 작업 결과
  */
@@ -189,20 +195,55 @@ async function withCrossTabExclusiveAuthLock<T>(
   }
 
   const locks = (navigator as unknown as { locks: BrowserLockManagerLike }).locks
-  return locks.request(CROSS_TAB_AUTH_LOCK_NAME, { mode: "exclusive" }, callback)
+  return locks.request(
+    CROSS_TAB_AUTH_LIFECYCLE_LOCK_NAME,
+    { mode: "exclusive" },
+    () =>
+      locks.request(
+        CROSS_TAB_AUTH_REFRESH_LOCK_NAME,
+        { mode: "exclusive" },
+        callback
+      )
+  )
 }
 
 /**
- * 현재 탭 단위 참조 횟수(`activeSharedLockLeaseCount`)로 단일 Web Locks 공유 잠금(`shared`)을 유지하며 콜백을 실행한다.
- * 중첩 호출 시에도 `navigator.locks.request`를 중복 요청하지 않아 배타 잠금 대기열과의 FIFO 교착을 방지하고,
- * Web Locks 미지원 환경에서는 잠금 없는 쓰기 전송을 허용하지 않고 `401`로 차단한다.
+ * 멀티탭 동시 `POST /api/auth/refresh` 경합과 로그인·로그아웃 중 재발급 시작을 막기 위해 Refresh 전용 배타 잠금(`Refresh(배타)`) 안에서 콜백을 실행한다.
+ * 잠금 획득 순서는 항상 `Lifecycle -> Refresh`이므로 `Lifecycle(공유)` 내부에서 호출되어도 교착이 발생하지 않는다.
+ * @param callback Refresh 배타 잠금 내부에서 실행할 작업
+ * @returns 작업 결과
+ */
+async function withCrossTabRefreshAuthLock<T>(
+  callback: () => Promise<T>
+): Promise<T> {
+  if (!hasCrossTabAuthLockSupport()) {
+    return callback()
+  }
+
+  const locks = (navigator as unknown as { locks: BrowserLockManagerLike }).locks
+  return locks.request(
+    CROSS_TAB_AUTH_REFRESH_LOCK_NAME,
+    { mode: "exclusive" },
+    callback
+  )
+}
+
+/**
+ * 현재 탭 단위 참조 횟수(`activeSharedLockLeaseCount`)로 단일 Web Locks 공유 잠금(`Lifecycle(공유)`)을 유지하며 콜백을 실행한다.
+ * 중첩 호출 시에도 `navigator.locks.request`를 중복 요청하지 않아 배타 잠금 대기열과의 FIFO 교착을 방지한다.
+ * @param options `allowUnlockedFallback`이 `true`면 Web Locks 미지원 환경에서 첫 쓰기만 잠금 없이 허용한다(자동 재시도는 `false`).
  * @param callback 공유 잠금 내부에서 실행할 검증·쓰기 작업
  * @returns 작업 결과
  */
 async function withCrossTabSharedAuthLock<T>(
-  callback: () => Promise<T>
+  callback: () => Promise<T>,
+  options: { allowUnlockedFallback?: boolean } = {}
 ): Promise<T> {
   if (!hasCrossTabAuthLockSupport()) {
+    if (options.allowUnlockedFallback) {
+      return callback()
+    }
+
     throw new ApiError(
       "세션 동기화 잠금을 사용할 수 없는 환경이어서 요청을 중단했습니다. 다시 시도해 주세요.",
       401,
@@ -224,16 +265,20 @@ async function withCrossTabSharedAuthLock<T>(
     const locks = (navigator as unknown as { locks: BrowserLockManagerLike })
       .locks
     void locks
-      .request(CROSS_TAB_AUTH_LOCK_NAME, { mode: "shared" }, () => {
-        markAcquired()
-        return new Promise<void>((resolveRelease) => {
-          if (activeSharedLockLeaseCount === 0) {
-            resolveRelease()
-            return
-          }
-          releaseTabSharedLock = resolveRelease
-        })
-      })
+      .request(
+        CROSS_TAB_AUTH_LIFECYCLE_LOCK_NAME,
+        { mode: "shared" },
+        () => {
+          markAcquired()
+          return new Promise<void>((resolveRelease) => {
+            if (activeSharedLockLeaseCount === 0) {
+              resolveRelease()
+              return
+            }
+            releaseTabSharedLock = resolveRelease
+          })
+        }
+      )
       .catch((lockError) => {
         markFailed(lockError)
       })
@@ -247,6 +292,7 @@ async function withCrossTabSharedAuthLock<T>(
   } finally {
     activeSharedLockLeaseCount = Math.max(0, activeSharedLockLeaseCount - 1)
     if (activeSharedLockLeaseCount === 0) {
+      verifiedActorForCurrentSharedLease = null
       const release = releaseTabSharedLock
       releaseTabSharedLock = null
       tabSharedLockReadyPromise = null
@@ -274,11 +320,12 @@ function isBrowserRuntime(): boolean {
     activeBrowserRefreshAbortController = null
     activeBrowserRefreshPromise = null
     settleAllRemoteRefreshTrackers({ outcome: "aborted" })
-    sawPeerRefreshDuringLocalRefresh = false
     browserAuthEpoch += 1
     completedBrowserRefreshSeq = 0
     knownBrowserActorId = null
     activeSharedLockLeaseCount = 0
+    verifiedActorForCurrentSharedLease = null
+    mountedScreenOwners.clear()
     tabSharedLockReadyPromise = null
     const staleRelease = releaseTabSharedLock
     releaseTabSharedLock = null
@@ -312,9 +359,6 @@ function isBrowserRuntime(): boolean {
         }
 
         if (message.type === "refresh-start") {
-          if (activeBrowserRefreshPromise) {
-            sawPeerRefreshDuringLocalRefresh = true
-          }
           registerRemoteRefreshTrackerForTab(message.tabId)
           return
         }
@@ -398,9 +442,124 @@ export function seedBrowserAuthActor(userId: number | null | undefined): void {
 }
 
 /**
+ * 현재 마운트된 보호 화면(마이페이지·프로젝트 에디터 등)의 소유 사용자 ID를 등록하고 언마운트 해제 함수를 반환한다.
+ * 등록된 동안 발생하는 모든 상태 변경 API 요청(첫 전송 포함)은 해당 소유자와 현재 쿠키 주체가 일치할 때만 전송된다.
+ * @param userId 마운트된 화면을 소유한 양수 사용자 ID
+ * @returns 등록 해제 콜백
+ */
+export function registerMountedScreenOwner(
+  userId: number | null | undefined
+): () => void {
+  if (
+    !isBrowserRuntime() ||
+    typeof userId !== "number" ||
+    !Number.isSafeInteger(userId) ||
+    userId <= 0
+  ) {
+    return () => {}
+  }
+
+  seedBrowserAuthActor(userId)
+  const registrationId = nextMountedScreenOwnerRegistrationId
+  nextMountedScreenOwnerRegistrationId += 1
+  mountedScreenOwners.set(registrationId, userId)
+
+  return () => {
+    mountedScreenOwners.delete(registrationId)
+  }
+}
+
+/**
+ * 현재 마운트된 화면 소유자 등록 목록에서 요구되는 단일 소유자 ID를 조회한다.
+ * 서로 다른 두 소유자가 동시에 등록된 비정상 상태면 `'conflict'`를 반환한다.
+ * @returns 단일 소유자 ID, 미등록(`null`), 또는 충돌(`'conflict'`)
+ */
+function resolveActiveMountedScreenOwner(): number | null | "conflict" {
+  if (!isBrowserRuntime() || mountedScreenOwners.size === 0) {
+    return null
+  }
+
+  const distinctOwners = new Set(mountedScreenOwners.values())
+  if (distinctOwners.size > 1) {
+    return "conflict"
+  }
+
+  return [...distinctOwners][0] ?? null
+}
+
+/**
+ * 공유 잠금(`Lifecycle(공유)`) 내부에서 현재 브라우저 쿠키의 실제 소유자가 `expectedActorId`와 동일한지 검증한다.
+ * 동일 잠금 임대 동안 이미 검증이 끝난 경우에는 중복 `/api/users/me` 호출을 생략한다.
+ * @param expectedActorId 기대하는 양수 사용자 ID
+ * @param signal 선택적 요청 취소 신호
+ */
+async function ensureCookieActorMatchesInsideSharedLease(
+  expectedActorId: number,
+  signal?: AbortSignal | null
+): Promise<void> {
+  await flushPendingCrossTabMessages()
+
+  if (signal?.aborted) {
+    throw createAbortError(signal)
+  }
+
+  if (knownBrowserActorId !== null && knownBrowserActorId !== expectedActorId) {
+    throw new ApiError(
+      "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+      401,
+      undefined,
+      authErrorCodes.authRequired
+    )
+  }
+
+  if (
+    activeSharedLockLeaseCount > 0 &&
+    verifiedActorForCurrentSharedLease !== null &&
+    verifiedActorForCurrentSharedLease.actorId === expectedActorId &&
+    verifiedActorForCurrentSharedLease.epoch === browserAuthEpoch
+  ) {
+    return
+  }
+
+  const epochBeforeMeCheck = browserAuthEpoch
+  const meResponse = await apiRequest<unknown>("/api/users/me", {
+    cache: "no-store",
+    method: "GET",
+    signal,
+  })
+  const liveActorId = extractActorIdFromData(meResponse.data)
+
+  if (liveActorId !== expectedActorId) {
+    if (liveActorId !== null && browserAuthEpoch === epochBeforeMeCheck) {
+      advanceBrowserAuthEpochAndAbortRefresh({
+        broadcast: false,
+        nextActorId: liveActorId,
+      })
+      notifyAuthSessionAuthenticated({
+        actorId: liveActorId,
+        broadcast: false,
+      })
+    }
+
+    throw new ApiError(
+      "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+      401,
+      undefined,
+      authErrorCodes.authRequired
+    )
+  }
+
+  if (activeSharedLockLeaseCount > 0) {
+    verifiedActorForCurrentSharedLease = {
+      actorId: liveActorId,
+      epoch: browserAuthEpoch,
+    }
+  }
+}
+
+/**
  * 화면 초기 렌더링 시 확인된 소유 사용자 ID(`expectedActorId`)와 현재 브라우저 쿠키 주체가 일치하는지 검증하고,
- * 동일한 교차 탭 공유 잠금(`shared` Web Lock)을 유지한 채 후속 쓰기 작업(`action`)까지 원자적으로 실행한다.
- * 이를 통해 `/api/users/me` 확인과 첫 쓰기 전송 사이에 다른 탭의 로그인이 끼어드는 경합을 원천 차단한다.
+ * 동일한 교차 탭 공유 잠금(`Lifecycle(공유)`)을 유지한 채 후속 쓰기 작업(`action`)까지 원자적으로 실행한다.
  * @param expectedActorId 편집 화면을 소유한 양수 사용자 ID (`undefined`/`null`이면 잠금 검증 없이 실행)
  * @param action 소유자 일치 확인 직후 같은 공유 잠금 안에서 실행할 쓰기 작업
  * @returns 작업 반환값
@@ -427,49 +586,13 @@ export async function runWithVerifiedBrowserSessionActor<T>(
     )
   }
 
-  return withCrossTabSharedAuthLock(async () => {
-    await flushPendingCrossTabMessages()
-
-    if (
-      knownBrowserActorId !== null &&
-      knownBrowserActorId !== expectedActorId
-    ) {
-      throw new ApiError(
-        "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
-        401,
-        undefined,
-        authErrorCodes.authRequired
-      )
-    }
-
-    const meResponse = await apiRequest<unknown>("/api/users/me", {
-      cache: "no-store",
-      method: "GET",
-    })
-    const liveActorId = extractActorIdFromData(meResponse.data)
-
-    if (liveActorId !== expectedActorId) {
-      if (liveActorId !== null && knownBrowserActorId !== liveActorId) {
-        advanceBrowserAuthEpochAndAbortRefresh({
-          broadcast: false,
-          nextActorId: liveActorId,
-        })
-        notifyAuthSessionAuthenticated({
-          actorId: liveActorId,
-          broadcast: false,
-        })
-      }
-
-      throw new ApiError(
-        "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
-        401,
-        undefined,
-        authErrorCodes.authRequired
-      )
-    }
-
-    return action()
-  })
+  return withCrossTabSharedAuthLock(
+    async () => {
+      await ensureCookieActorMatchesInsideSharedLease(expectedActorId)
+      return action()
+    },
+    { allowUnlockedFallback: true }
+  )
 }
 
 /**
@@ -931,7 +1054,7 @@ function advanceBrowserAuthEpochAndAbortRefresh(options?: {
 
   browserAuthEpoch += 1
   completedBrowserRefreshSeq = 0
-  sawPeerRefreshDuringLocalRefresh = false
+  verifiedActorForCurrentSharedLease = null
 
   if (options && "nextActorId" in options) {
     knownBrowserActorId = options.nextActorId ?? null
@@ -1002,6 +1125,17 @@ function recordKnownActorFromUserQuery(
   if (pathname === authApiPaths.me && (method ?? "GET").toUpperCase() === "GET") {
     const actorId = extractActorIdFromData(responseData)
     if (actorId !== null) {
+      if (knownBrowserActorId !== null && knownBrowserActorId !== actorId) {
+        advanceBrowserAuthEpochAndAbortRefresh({
+          broadcast: false,
+          nextActorId: actorId,
+        })
+        notifyAuthSessionAuthenticated({
+          actorId,
+          broadcast: false,
+        })
+        return
+      }
       knownBrowserActorId = actorId
     }
   }
@@ -1219,9 +1353,22 @@ function refreshBrowserAccessToken(
   const actorBeforeRefresh = knownBrowserActorId ?? expectedActorId
   const refreshAbortController = new AbortController()
   activeBrowserRefreshAbortController = refreshAbortController
-  sawPeerRefreshDuringLocalRefresh = remoteRefreshTrackers.size > 0
 
-  const refreshTask = (async () => {
+  const refreshTask = withCrossTabRefreshAuthLock(async () => {
+    await flushPendingCrossTabMessages()
+
+    if (
+      !isBrowserRuntime() ||
+      refreshEpoch !== browserAuthEpoch ||
+      refreshAbortController.signal.aborted
+    ) {
+      throw createAbortError(refreshAbortController.signal)
+    }
+
+    if (completedBrowserRefreshSeq > refreshSeqBeforeLocalCall) {
+      return
+    }
+
     if (remoteRefreshTrackers.size > 0) {
       const peerBeforeStart = await waitForAnyPeerRefreshSuccess()
       if (!isBrowserRuntime() || refreshEpoch !== browserAuthEpoch) {
@@ -1253,6 +1400,7 @@ function refreshBrowserAccessToken(
         browserAuthEpoch += 1
         completedBrowserRefreshSeq = 0
         knownBrowserActorId = refreshedActorId
+        verifiedActorForCurrentSharedLease = null
         broadcastCrossTabAuthSync({
           actorId: refreshedActorId,
           type: "refresh-succeeded",
@@ -1278,11 +1426,13 @@ function refreshBrowserAccessToken(
         refreshError instanceof ApiError &&
         refreshError.status === 401
       ) {
+        await flushPendingCrossTabMessages()
+
         if (completedBrowserRefreshSeq > refreshSeqBeforeLocalCall) {
           return
         }
 
-        if (sawPeerRefreshDuringLocalRefresh && remoteRefreshTrackers.size > 0) {
+        if (remoteRefreshTrackers.size > 0) {
           const peerResult = await waitForAnyPeerRefreshSuccess()
           if (
             isBrowserRuntime() &&
@@ -1301,6 +1451,7 @@ function refreshBrowserAccessToken(
           browserAuthEpoch += 1
           completedBrowserRefreshSeq = 0
           knownBrowserActorId = null
+          verifiedActorForCurrentSharedLease = null
           broadcastCrossTabAuthSync({ status: 401, type: "refresh-failed" })
           notifyAuthSessionCleared("session-expired", { broadcast: true })
         }
@@ -1317,14 +1468,13 @@ function refreshBrowserAccessToken(
 
       throw refreshError
     }
-  })().finally(() => {
+  }).finally(() => {
     if (activeBrowserRefreshPromise === refreshTask) {
       activeBrowserRefreshPromise = null
     }
     if (activeBrowserRefreshAbortController === refreshAbortController) {
       activeBrowserRefreshAbortController = null
     }
-    sawPeerRefreshDuringLocalRefresh = false
   })
 
   activeBrowserRefreshPromise = refreshTask
@@ -1347,31 +1497,74 @@ export async function apiRequest<TData>(
     ? getBrowserAuthLifecycleAction(pathname, init.method)
     : null
 
-  const actorIdAtStart = browserRuntime ? knownBrowserActorId : null
-
   if (lifecycleAction) {
-    // 진행 중 Refresh를 먼저 취소하고, 다른 탭·현재 탭의 공유 잠금이 해제된 뒤 배타 잠금 안에서 쿠키를 교체한다.
-    advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
+    // 잠금 대기 중 진행 중이던 로컬 Refresh가 Refresh 잠금을 붙잡지 않도록 신호만 즉시 취소하고,
+    // 세대 증가와 완료 알림은 배타 잠금을 실제로 획득한 작업 내부에서만 순서대로 수행한다.
+    activeBrowserRefreshAbortController?.abort()
     return withCrossTabExclusiveAuthLock(async () => {
-      if (activeBrowserRefreshPromise || activeBrowserRefreshAbortController) {
-        advanceBrowserAuthEpochAndAbortRefresh({ broadcast: false })
-      }
-      const lifecycleEpoch = browserAuthEpoch
-      const response = await executeSingleApiRequest<TData>(path, init)
+      const previousActorId = knownBrowserActorId
+      verifiedActorForCurrentSharedLease = null
+      advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
 
-      if (browserAuthEpoch === lifecycleEpoch) {
+      try {
+        const response = await executeSingleApiRequest<TData>(path, init)
         completeBrowserAuthLifecycleMutation(lifecycleAction, response.data)
+        return response
+      } catch (lifecycleError) {
+        if (
+          !(lifecycleError instanceof ApiError && lifecycleError.status === 401) &&
+          knownBrowserActorId === null &&
+          previousActorId !== null
+        ) {
+          knownBrowserActorId = previousActorId
+        }
+        throw lifecycleError
       }
-
-      return response
     })
   }
 
-  const requestEpochAtStart = browserRuntime ? browserAuthEpoch : 0
-  const refreshSeqAtStart = browserRuntime ? completedBrowserRefreshSeq : 0
+  const mountedOwner = browserRuntime ? resolveActiveMountedScreenOwner() : null
+  if (
+    mountedOwner === "conflict" &&
+    !isSafeReadOnlyMethod(init.method) &&
+    !isRefreshExcludedAuthPathname(pathname)
+  ) {
+    throw new ApiError(
+      "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+      401,
+      undefined,
+      authErrorCodes.authRequired
+    )
+  }
+
+  const boundOwnerId = typeof mountedOwner === "number" ? mountedOwner : null
+  const actorIdAtStart = browserRuntime
+    ? (boundOwnerId ?? knownBrowserActorId)
+    : null
+  const requiresInitialOwnerVerification =
+    browserRuntime &&
+    boundOwnerId !== null &&
+    !isSafeReadOnlyMethod(init.method) &&
+    !isRefreshExcludedAuthPathname(pathname)
+
+  let requestEpochAtStart = browserRuntime ? browserAuthEpoch : 0
+  let refreshSeqAtStart = browserRuntime ? completedBrowserRefreshSeq : 0
 
   try {
-    const response = await executeSingleApiRequest<TData>(path, init)
+    const response = requiresInitialOwnerVerification
+      ? await withCrossTabSharedAuthLock(
+          async () => {
+            await ensureCookieActorMatchesInsideSharedLease(
+              boundOwnerId,
+              init.signal
+            )
+            requestEpochAtStart = browserAuthEpoch
+            refreshSeqAtStart = completedBrowserRefreshSeq
+            return executeSingleApiRequest<TData>(path, init)
+          },
+          { allowUnlockedFallback: true }
+        )
+      : await executeSingleApiRequest<TData>(path, init)
 
     if (!browserRuntime || browserAuthEpoch === requestEpochAtStart) {
       recordKnownActorFromUserQuery(
@@ -1416,7 +1609,10 @@ export async function apiRequest<TData>(
           throw refreshError
         }
 
-        if (browserAuthEpoch !== requestEpochAtStart) {
+        if (
+          browserAuthEpoch !== requestEpochAtStart ||
+          (refreshError instanceof Error && refreshError.name === "AbortError")
+        ) {
           throw initialError
         }
 

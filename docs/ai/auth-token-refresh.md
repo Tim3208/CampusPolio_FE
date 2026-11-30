@@ -237,4 +237,10 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
    - **비차단 참고·후속 기록 항목 (`WARN`, 사용자 지침에 따라 코드 변경 없이 기록 유지):**
      - 두 탭이 서로의 `refresh-start` 브로드캐스트가 도달하기 전 동시에 만료 응답을 처리해 둘 다 Refresh를 보냈고 패배한 요청의 `401`이 상대 탭의 `refresh-start` 수신보다 먼저 도착하는 극단적 순서에서는 세션 만료가 전파될 수 있음.
      - `POST /api/auth/refresh` 응답의 `success: true` 및 양의 안전 정수 `data.id` 필드는 계정 대조를 위해 필수 검증하므로 백엔드 응답 계약(`ApiResponseLoginResponse`)에서 동일하게 유지되어야 함.
-7. **7차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+7. **7차 독립 재검수 (`head 375a054`, 판정: `BLOCK` → 반영 완료):**
+   - **P0/P1 (`BLOCK` 항목 및 연관 `WARN` 반영 완료):**
+     - `MypageAuthGate` 및 `ProjectEditorForm` 마운트 시 `registerMountedScreenOwner(userId)`로 현재 화면 소유자를 공통 클라이언트에 고정 등록하여, 프로필 설정(`ProfileSettingsForm`) 등 하위 컴포넌트의 **첫 번째 쓰기 요청**도 `BroadcastChannel` 신호 도착 여부와 무관하게 전송 전 `/api/users/me` 실쿠키 주체 검증을 거치도록 보강함(`SilentCookieSwitchBlocksFirstProfileSave` 스토리 추가).
+     - Web Locks를 `Lifecycle` 잠금과 `Refresh` 잠금의 2단계 고정 계층(`Lifecycle -> Refresh`)으로 분리하여, 로그인·로그아웃·탈퇴 실행 중에는 `POST /api/auth/refresh`가 시작될 수 없고 멀티탭 동시 `POST /api/auth/refresh`도 직렬화되도록 수정함.
+     - 수명주기 요청(`login`·`logout`·`withdraw`) 대기열이 잠금 획득 전에 `browserAuthEpoch`를 올려 선행 로그인의 완료 이벤트를 누락시키던 문제를 수정하여, 잠금을 실제로 획득한 순서대로 세대 전환과 완료 이벤트를 발행하고 로그아웃 `5xx` 실패 시 이전 사용자 ID를 보존하도록 보강함.
+     - `MypageAuthGate`에서 `router.refresh()` 이후에도 새 `initialSsrAuthState` 객체가 여전히 `unverified`인 경우 효과 재실행으로 일시 오류 화면(`temporary-error`)으로 전환되게 하고, Web Locks 미지원 환경에서도 유효 세션의 첫 쓰기는 정상 동작하도록 정리함.
+8. **8차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
