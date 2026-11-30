@@ -527,30 +527,47 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     false
   );
 
-  // 파일 삭제 시 본문 Markdown과 HTML `<img>`에서 동일 스토리지 객체 참조만 제거하고 나머지 내용·이미지는 보존한다.
+  // 파일 삭제 시 본문 Markdown(인라인·꺾쇠·참조형)과 HTML `<img src>`에서 동일 스토리지 객체 참조만 제거하고
+  // 펜스 코드 블록·인라인 코드 예시, `data-src`, 다른 내용·미삭제 이미지는 원문 그대로 보존한다.
   const keptS3ImageUrl =
     "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/keep.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=keepSig";
   const deletedS3ImageSigA =
-    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete-me.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigOld";
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete_me_file.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigOld";
   const deletedS3ImageSigB =
-    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete-me.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigNew";
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete_me_file.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigNew";
+  const fencedCodeExample = `\`\`\`md\n![코드예시](${deletedS3ImageSigA})\n\`\`\``;
+  const inlineCodeExample = `인라인 예시 \`![코드](${deletedS3ImageSigA})\` 유지`;
+  const dataSrcOtherImg = `<img data-src="${deletedS3ImageSigA}" src="${keptS3ImageUrl}" alt="다른 이미지" />`;
   const markdownBeforeDelete = [
     "# 프로젝트 소개",
     "",
     `![삭제 대상](${deletedS3ImageSigA})`,
+    `![꺾쇠 삭제](<${deletedS3ImageSigA}>)`,
+    "![참조 삭제][del-ref]",
     "",
     `![유지 대상](${keptS3ImageUrl})`,
     "",
     `<img src="${deletedS3ImageSigA}" alt="HTML 삭제 대상" />`,
+    dataSrcOtherImg,
+    inlineCodeExample,
+    fencedCodeExample,
     "",
+    `[del-ref]: ${deletedS3ImageSigA}`,
     "마무리 설명입니다.",
   ].join("\n");
   const cleanedAfterDelete = removeProjectAssetReferencesFromMarkdown(
     markdownBeforeDelete,
     deletedS3ImageSigB
   );
-  assert.equal(cleanedAfterDelete.includes("delete-me.png"), false);
+  assert.equal(cleanedAfterDelete.includes("![삭제 대상]"), false);
+  assert.equal(cleanedAfterDelete.includes("![꺾쇠 삭제]"), false);
+  assert.equal(cleanedAfterDelete.includes("![참조 삭제][del-ref]"), false);
+  assert.equal(cleanedAfterDelete.includes("[del-ref]:"), false);
+  assert.equal(cleanedAfterDelete.includes("HTML 삭제 대상"), false);
   assert.equal(cleanedAfterDelete.includes(`![유지 대상](${keptS3ImageUrl})`), true);
+  assert.equal(cleanedAfterDelete.includes(dataSrcOtherImg), true);
+  assert.equal(cleanedAfterDelete.includes(inlineCodeExample), true);
+  assert.equal(cleanedAfterDelete.includes(fencedCodeExample), true);
   assert.equal(cleanedAfterDelete.includes("마무리 설명입니다."), true);
 
   // 이미 삭제된 파일 URL을 본문이나 대표 이미지에 수동 재유입하면 경고 감지와 저장·발행 차단이 모두 동작한다.

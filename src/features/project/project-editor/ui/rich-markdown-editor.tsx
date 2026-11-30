@@ -44,6 +44,20 @@ function sanitizeMarkdownImageAlt(value: string) {
 }
 
 /**
+ * Markdown 링크·이미지 목적지 URL에 괄호나 공백이 포함돼 있어도 구문이 끊기지 않도록 직렬화한다.
+ * @param url 원본 URL 문자열
+ * @returns Markdown 목적지 표현(`url` 또는 `<url>`)
+ */
+function formatMarkdownUrlDestination(url: string) {
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  return /[()\s<>]/.test(trimmed) ? `<${trimmed}>` : trimmed;
+}
+
+/**
  * HTML 텍스트 및 속성 값에 안전하게 삽입되도록 특수문자를 이스케이프한다.
  * @param value 이스케이프할 원본 문자열
  * @returns HTML 이스케이프된 문자열
@@ -71,19 +85,43 @@ function normalizeEditableSpaces(text: string, preserveOriginalNbsp = false) {
 }
 
 /**
- * Markdown 인라인 문법을 contenteditable용 HTML로 변환하되 선행·후행 공백을 그대로 유지한다.
+ * Markdown 인라인 문법을 contenteditable용 HTML로 변환하되 선행·후행 공백과 URL 내부 기호(`_`, `*`, `)`)를 그대로 유지한다.
  * @param markdown Markdown 인라인 문자열
  * @returns 렌더링 가능한 HTML 문자열
  */
 function renderInlineMarkdown(markdown: string) {
-  return escapeHtml(markdown)
+  const preservedTags: string[] = [];
+
+  /** 치환된 HTML 태그를 플레이스홀더로 보호해 이후 강조(`**`, `_`) 치환이 속성을 손상시키지 않게 한다. */
+  const stashTag = (tagHtml: string) => {
+    const index = preservedTags.push(tagHtml) - 1;
+    return `\u0000MDTAG${index}\u0000`;
+  };
+
+  const withTagsStashed = escapeHtml(markdown)
     .replace(
-      /!\[([^\]]*)]\(([^)]+)\)/g,
-      '<img alt="$1" src="$2" class="my-3 max-h-80 max-w-full rounded border border-slate-200 object-contain" />',
+      /!\[([^\]]*)]\((?:&lt;((?:(?!&gt;).)+)&gt;|([^)\s]+))\)/g,
+      (_full, alt: string, angleSrc: string | undefined, plainSrc: string | undefined) => {
+        const src = angleSrc ?? plainSrc ?? "";
+        return stashTag(
+          `<img alt="${alt}" src="${src}" class="my-3 max-h-80 max-w-full rounded border border-slate-200 object-contain" />`,
+        );
+      },
     )
-    .replace(/\[([^\]]+)]\(([^)]+)\)/g, '<a href="$2">$1</a>')
+    .replace(
+      /\[([^\]]+)]\((?:&lt;((?:(?!&gt;).)+)&gt;|([^)\s]+))\)/g,
+      (_full, label: string, angleHref: string | undefined, plainHref: string | undefined) => {
+        const href = angleHref ?? plainHref ?? "";
+        return stashTag(`<a href="${href}">${label}</a>`);
+      },
+    );
+
+  return withTagsStashed
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/_([^_]+)_/g, "<em>$1</em>");
+    .replace(/_([^_]+)_/g, "<em>$1</em>")
+    .replace(/\u0000MDTAG(\d+)\u0000/g, (_full, indexText: string) => {
+      return preservedTags[Number(indexText)] ?? "";
+    });
 }
 
 type SerializedLineEntry = {
@@ -188,7 +226,10 @@ function inlineNodeToMarkdown(
 
   if (tagName === "img") {
     const safeAlt = sanitizeMarkdownImageAlt(node.getAttribute("alt") ?? "");
-    return `![${safeAlt}](${node.getAttribute("src") ?? ""})`;
+    const formattedSrc = formatMarkdownUrlDestination(
+      node.getAttribute("src") ?? "",
+    );
+    return `![${safeAlt}](${formattedSrc})`;
   }
 
   const childMarkdown = Array.from(node.childNodes)
@@ -204,7 +245,10 @@ function inlineNodeToMarkdown(
   }
 
   if (tagName === "a") {
-    return `[${childMarkdown}](${node.getAttribute("href") ?? ""})`;
+    const formattedHref = formatMarkdownUrlDestination(
+      node.getAttribute("href") ?? "",
+    );
+    return `[${childMarkdown}](${formattedHref})`;
   }
 
   return childMarkdown;
@@ -644,7 +688,7 @@ export const RichMarkdownEditor = forwardRef<
 
     if (isRawMode) {
       const textarea = rawTextareaRef.current;
-      const snippet = `![${safeAlt}](${fileUrl})`;
+      const snippet = `![${safeAlt}](${formatMarkdownUrlDestination(fileUrl)})`;
 
       if (!textarea) {
         const appended = value ? `${value}\n${snippet}` : snippet;

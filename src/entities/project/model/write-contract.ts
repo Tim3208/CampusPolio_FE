@@ -752,8 +752,9 @@ function toPresignedObjectIdentity(singleUrl: string): string | null {
 }
 
 /**
- * Markdown 본문에서 삭제된 파일과 동일한 스토리지 객체 URL을 참조하는 이미지 구문(`![alt](url)`, `<img ...>`)을 제거한다.
- * 다른 본문 텍스트와 미삭제 이미지는 원문 그대로 보존한다.
+ * Markdown 본문에서 삭제된 파일과 동일한 스토리지 객체 URL을 참조하는 이미지 구문
+ * (`![alt](url)`, `![alt](<url>)`, 참조형 `![alt][ref]` + `[ref]: url`, HTML `<img src="...">`)을 제거한다.
+ * 펜스 코드 블록·인라인 코드 예시, `data-src` 등 다른 속성, 다른 본문 텍스트와 미삭제 이미지는 원문 그대로 보존한다.
  * @param markdown 현재 본문 Markdown 문자열
  * @param targetAssetUrl 삭제된 파일의 URL
  * @returns 삭제된 이미지 참조가 제거된 Markdown 문자열
@@ -768,23 +769,77 @@ export function removeProjectAssetReferencesFromMarkdown(
     return markdown
   }
 
+  const protectedSegments: string[] = []
+  /** 코드 블록과 인라인 코드 구간을 플레이스홀더로 보호해 예시 문법이 삭제되지 않게 한다. */
+  const protectSegment = (segment: string) => {
+    const index = protectedSegments.push(segment) - 1
+    return `\u0000CODEPROT${index}\u0000`
+  }
+
+  // 1) 펜스 코드 블록(```...``` / ~~~...~~~)과 인라인 코드(`...`)를 먼저 보호한다.
   let next = markdown.replace(
-    /!\[[^\]]*]\(([^)\s]+(?:\s+"[^"]*")?)\)/g,
-    (full, rawDest: string) => {
-      const destUrl = decodeHtmlEntitiesSinglePass(rawDest.trim().split(/\s+/)[0] ?? "")
+    /(^|\r?\n)([ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$))/g,
+    (full) => protectSegment(full)
+  )
+  next = next.replace(/(`+)([^`]|(?!\1)`)*?\1/g, (full) => protectSegment(full))
+
+  // 2) 참조형 링크·이미지 정의(`[ref]: url` 또는 `[ref]: <url>`) 중 삭제 대상과 일치하는 정의를 제거하고 라벨을 수집한다.
+  const removedRefLabels = new Set<string>()
+  next = next.replace(
+    /(^|\r?\n)[ \t]*\[([^\]]+)]:[ \t]*(?:<([^>\r\n]+)>|([^\s\r\n]+))([ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*(?=\r?\n|$)/g,
+    (
+      full,
+      leadingBreak: string,
+      label: string,
+      angleUrl: string | undefined,
+      plainUrl: string | undefined
+    ) => {
+      const destUrl = decodeHtmlEntitiesSinglePass((angleUrl ?? plainUrl ?? "").trim())
+      if (isSameProjectStorageAssetUrl(destUrl, trimmedTarget)) {
+        removedRefLabels.add(label.trim().toLowerCase())
+        return leadingBreak
+      }
+      return full
+    }
+  )
+
+  if (removedRefLabels.size > 0) {
+    next = next.replace(
+      /!\[([^\]]*)]\[([^\]]*)]/g,
+      (full, alt: string, ref: string) => {
+        const key = (ref.trim() || alt.trim()).toLowerCase()
+        return removedRefLabels.has(key) ? "" : full
+      }
+    )
+    next = next.replace(/!\[([^\]]+)](?![(\[])/g, (full, ref: string) => {
+      return removedRefLabels.has(ref.trim().toLowerCase()) ? "" : full
+    })
+  }
+
+  // 3) 인라인 Markdown 이미지(`![alt](<url>)`, `![alt](url)`)에서 삭제 대상만 제거한다.
+  next = next.replace(
+    /!\[[^\]]*]\((?:<([^>\r\n]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\)/g,
+    (full, angleUrl: string | undefined, plainUrl: string | undefined) => {
+      const destUrl = decodeHtmlEntitiesSinglePass((angleUrl ?? plainUrl ?? "").trim())
       return isSameProjectStorageAssetUrl(destUrl, trimmedTarget) ? "" : full
     }
   )
 
+  // 4) HTML `<img>` 태그의 실제 `src` 속성만 검사한다(`data-src` 등 접두 속성은 무시).
   next = next.replace(
-    /<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*\/?>/gi,
-    (full, rawSrc: string) => {
-      const decodedSrc = decodeHtmlEntitiesSinglePass(rawSrc.trim())
+    /<img\b(?:[^>"']|"[^"]*"|'[^']*')*?\s+src=(?:"([^"]+)"|'([^']+)')(?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi,
+    (full, doubleQuotedSrc: string | undefined, singleQuotedSrc: string | undefined) => {
+      const decodedSrc = decodeHtmlEntitiesSinglePass(
+        (doubleQuotedSrc ?? singleQuotedSrc ?? "").trim()
+      )
       return isSameProjectStorageAssetUrl(decodedSrc, trimmedTarget) ? "" : full
     }
   )
 
-  return next
+  // 5) 보호한 코드 블록과 인라인 코드를 원문 그대로 복원한다.
+  return next.replace(/\u0000CODEPROT(\d+)\u0000/g, (_full, indexText: string) => {
+    return protectedSegments[Number(indexText)] ?? ""
+  })
 }
 
 /**
