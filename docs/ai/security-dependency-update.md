@@ -47,11 +47,13 @@ Node 24.22.1, npm 10.9.9, 변경 잠금 파일 SHA-256 `F814A10B680D012D22966F6C
 
 ### 신규 7건 권고와 앱 적용 조건
 
-- **앱 기능 해당:** [GHSA-7qx7-33qx-rqx2](https://github.com/advisories/GHSA-7qx7-33qx-rqx2)(이미지 최적화 SVG 차단 우회) — 현재 앱은 Next 이미지 최적화를 사용한다.
-- **현재 코드 미사용 조건:** `use cache` / Cache Components 관련 4건([GHSA-mfr8-8qww-v76h](https://github.com/advisories/GHSA-mfr8-8qww-v76h), [GHSA-vc7v-qv4w-wrv8](https://github.com/advisories/GHSA-vc7v-qv4w-wrv8), [GHSA-rhh4-g77r-r9qj](https://github.com/advisories/GHSA-rhh4-g77r-r9qj), [GHSA-vvgp-ww4w-46vf](https://github.com/advisories/GHSA-vvgp-ww4w-46vf)), Edge runtime HttpOnly 쿠키 노출([GHSA-f3mh-rxg3-f5g2](https://github.com/advisories/GHSA-f3mh-rxg3-f5g2)), self-hosted 응답 포워딩([GHSA-pc58-hwjq-p385](https://github.com/advisories/GHSA-pc58-hwjq-p385)).
+- **앱 기능 해당:** [GHSA-7qx7-33qx-rqx2](https://github.com/advisories/GHSA-7qx7-33qx-rqx2)(이미지 최적화 SVG 차단 우회) — 현재 앱은 Next 이미지 최적화를 사용한다(`dangerouslyAllowSVG`는 미설정).
+- **배포 환경 조건:** [GHSA-pc58-hwjq-p385](https://github.com/advisories/GHSA-pc58-hwjq-p385)(self-hosted 응답 포워딩) — 현재 [next.config.ts](../../next.config.ts)에서 `/api/:path*` 외부 rewrite를 사용하지만 운영 배포는 Vercel 기준이며, `16.4.6` 패치로 조건과 무관하게 해소됐다.
+- **현재 코드 미사용 조건:** `use cache` / Cache Components 관련 4건([GHSA-mfr8-8qww-v76h](https://github.com/advisories/GHSA-mfr8-8qww-v76h), [GHSA-vc7v-qv4w-wrv8](https://github.com/advisories/GHSA-vc7v-qv4w-wrv8), [GHSA-rhh4-g77r-r9qj](https://github.com/advisories/GHSA-rhh4-g77r-r9qj), [GHSA-vvgp-ww4w-46vf](https://github.com/advisories/GHSA-vvgp-ww4w-46vf)), Edge runtime HttpOnly 쿠키 노출([GHSA-f3mh-rxg3-f5g2](https://github.com/advisories/GHSA-f3mh-rxg3-f5g2)).
 
 ### 검증 결과 및 이관 항목
 
+- 실행 환경: 로컬 Node `v25.9.0`, lockfile 갱신 `npm@10.9.9`(`npx npm@10.9.9 install --package-lock-only`), 변경 잠금 파일 SHA-256 `9AABAE388664172FD97FFFD36E3CE21B72C89057E7173E1CFE0848A61338AA6C`.
 - `npm audit --omit=dev --json`: **0건** (`info 0 / low 0 / moderate 0 / high 0 / critical 0`).
 - `npm audit --json` (전체 의존성): **0건** (`info 0 / low 0 / moderate 0 / high 0 / critical 0`).
 - `npx tsc --noEmit --incremental false`, `npm run lint`, `npm run test:analytics`, `npm run test:contract`, `npm run test:storybook`, `npm run test:visual`, `npm run build`, `npm run build-storybook` 전체 회귀를 통과했다.
