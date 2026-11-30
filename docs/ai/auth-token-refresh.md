@@ -243,4 +243,10 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - Web Locks를 `Lifecycle` 잠금과 `Refresh` 잠금의 2단계 고정 계층(`Lifecycle -> Refresh`)으로 분리하여, 로그인·로그아웃·탈퇴 실행 중에는 `POST /api/auth/refresh`가 시작될 수 없고 멀티탭 동시 `POST /api/auth/refresh`도 직렬화되도록 수정함.
      - 수명주기 요청(`login`·`logout`·`withdraw`) 대기열이 잠금 획득 전에 `browserAuthEpoch`를 올려 선행 로그인의 완료 이벤트를 누락시키던 문제를 수정하여, 잠금을 실제로 획득한 순서대로 세대 전환과 완료 이벤트를 발행하고 로그아웃 `5xx` 실패 시 이전 사용자 ID를 보존하도록 보강함.
      - `MypageAuthGate`에서 `router.refresh()` 이후에도 새 `initialSsrAuthState` 객체가 여전히 `unverified`인 경우 효과 재실행으로 일시 오류 화면(`temporary-error`)으로 전환되게 하고, Web Locks 미지원 환경에서도 유효 세션의 첫 쓰기는 정상 동작하도록 정리함.
-8. **8차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+8. **8차 독립 재검수 (`head 258a526`, 판정: `BLOCK` → 반영 완료):**
+   - **P0/P1 (`BLOCK` 항목 및 연관 `WARN` 반영 완료):**
+     - Web Locks 미지원 환경에서 잠금 없이 소유자 조회 후 첫 쓰기를 수행하던 우회 분기(`allowUnlockedFallback`)를 제거하여, 공유 잠금을 획득할 수 없는 비표준 환경에서는 소유자 구속 쓰기와 쓰기 자동 재시도를 모두 `401`로 차단함(모던 브라우저 Chrome·Edge·Firefox·Safari는 Web Locks 기본 지원, 미지원 환경 제약은 비차단 사항으로 기록).
+     - `MypageAuthGate`에 렌더 단계 상태(`committedOwnerId`) 기반 즉시 가드(`hasRenderTimeSsrOwnerConflict`·`isSsrUnverified`)를 추가하여, 이미 `allowed`인 상태에서 타 계정 또는 `unverified` SSR props와 새 `children`이 전달되더라도 `useEffect` 실행 전 첫 렌더 프레임부터 새 본문 마운트를 즉시 차단함.
+     - 이미 검증된 본문이 열린(`allowed`) 마이페이지에서 경로·props 변경에 따른 재확인 조회가 일시적인 `5xx`/네트워크 오류로 실패할 때 하위 폼을 `temporary-error`로 언마운트하지 않고 입력 중인 변경사항을 보존하도록 보강함(`AllowedGatePreservesDraftOnTransient503AndBlocksSwitchedSsrProps` 스토리 추가).
+     - 쓰기 재시도 직전 `GET /api/users/me`가 `401`을 반환할 때는 쓰기 재전송만 차단하고 `session-expired` 전역 이벤트는 Refresh API `401`에서만 발행하도록 일관성을 맞춤.
+9. **9차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

@@ -1,3 +1,4 @@
+import { useState } from "react"
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 import { getRouter } from "@storybook/nextjs-vite/navigation.mock"
 import { http, HttpResponse } from "msw"
@@ -6,7 +7,10 @@ import { expect, userEvent, waitFor, within } from "storybook/test"
 import { apiRequest, notifyAuthSessionAuthenticated } from "@/shared/api"
 import { authApiPaths, authErrorCodes } from "@/shared/config"
 
-import { MypageAuthGate } from "./mypage-auth-gate"
+import {
+  MypageAuthGate,
+  type MypageInitialSsrAuthState,
+} from "./mypage-auth-gate"
 
 type GateStoryScenario =
   | "expired-then-refreshed"
@@ -19,6 +23,7 @@ type GateStoryScenario =
 const gateRequests: { method: string; pathname: string }[] = []
 const gateState = {
   activeUserId: 1,
+  failUserMe503: false,
   refreshAttempts: 0,
   refreshed: false,
   userAttempts: 0,
@@ -28,6 +33,7 @@ const gateState = {
 function resetGateRequests() {
   gateRequests.length = 0
   gateState.activeUserId = 1
+  gateState.failUserMe503 = false
   gateState.userAttempts = 0
   gateState.refreshAttempts = 0
   gateState.refreshed = false
@@ -35,6 +41,7 @@ function resetGateRequests() {
   return () => {
     gateRequests.length = 0
     gateState.activeUserId = 1
+    gateState.failUserMe503 = false
     gateState.userAttempts = 0
     gateState.refreshAttempts = 0
     gateState.refreshed = false
@@ -71,6 +78,13 @@ function createGateHandlers(scenario: GateStoryScenario) {
             success: false,
           },
           { status: 401 }
+        )
+      }
+
+      if (gateState.failUserMe503) {
+        return HttpResponse.json(
+          { message: "일시적 서버 오류", success: false },
+          { status: 503 }
         )
       }
 
@@ -420,6 +434,123 @@ export const CrossTabAccountSwitchResetsStaleForm: Story = {
     expect(
       canvas.queryByLabelText("계정별 닉네임 입력")
     ).not.toBeInTheDocument()
+  },
+}
+
+/** 이미 allowed 상태인 가드에 새 SSR 인증 props가 전달되거나 재확인 중 503이 발생할 때의 렌더 가드 하네스 */
+function DynamicSsrPropsHarness() {
+  const [ssrState, setSsrState] = useState<MypageInitialSsrAuthState>({
+    status: "authenticated",
+    userId: 1,
+  })
+  const [ssrOwnerLabel, setSsrOwnerLabel] = useState("계정A본문")
+
+  return (
+    <MypageAuthGate initialSsrAuthState={ssrState}>
+      <main className="space-y-4 p-8">
+        <h1 className="text-xl font-bold text-gray-01">{ssrOwnerLabel}</h1>
+        <label className="block text-sm font-semibold text-gray-01">
+          진행 중 프로필 입력
+          <input
+            defaultValue="초기닉네임"
+            className="mt-1 block rounded border border-slate-300 px-3 py-2 text-sm text-gray-01"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => {
+            gateState.failUserMe503 = true
+            setSsrState({ status: "authenticated", userId: 1 })
+          }}
+        >
+          동일 소유자 재확인 503 발생
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            gateState.failUserMe503 = false
+            setSsrOwnerLabel("미검증SSR본문")
+            setSsrState({ status: "unverified" })
+          }}
+        >
+          미검증 SSR 본문 전달
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            gateState.failUserMe503 = false
+            setSsrOwnerLabel("계정B서버본문")
+            setSsrState({ status: "authenticated", userId: 2 })
+          }}
+        >
+          타 계정 SSR 본문 전달
+        </button>
+      </main>
+    </MypageAuthGate>
+  )
+}
+
+export const AllowedGatePreservesDraftOnTransient503AndBlocksSwitchedSsrProps: Story = {
+  parameters: {
+    msw: { handlers: createGateHandlers("cross-tab-account-switch") },
+  },
+  render: () => <DynamicSsrPropsHarness />,
+  /** 열린 마이페이지에서 재확인 503이 나도 작성 중 입력을 보존하며, 타 계정 SSR props가 도착하면 렌더 단계에서 즉시 본문을 차단한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      await canvas.findByRole("heading", { name: "계정A본문" })
+    ).toBeVisible()
+    const draftInput = canvas.getByLabelText("진행 중 프로필 입력")
+    await userEvent.clear(draftInput)
+    await userEvent.type(draftInput, "유실되면안되는입력")
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "동일 소유자 재확인 503 발생" })
+    )
+    await waitFor(() => {
+      expect(gateState.userAttempts).toBeGreaterThanOrEqual(2)
+    })
+    expect(canvas.getByLabelText("진행 중 프로필 입력")).toHaveValue(
+      "유실되면안되는입력"
+    )
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "타 계정 SSR 본문 전달" })
+    )
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "로그인 계정이 변경되었습니다"
+    )
+    expect(
+      canvas.queryByRole("heading", { name: "계정B서버본문" })
+    ).not.toBeInTheDocument()
+  },
+}
+
+export const AllowedGateBlocksUnverifiedSsrPropsImmediately: Story = {
+  parameters: {
+    msw: { handlers: createGateHandlers("cross-tab-account-switch") },
+  },
+  render: () => <DynamicSsrPropsHarness />,
+  /** 열린 마이페이지에 unverified SSR props와 새 본문이 도착하면 첫 렌더부터 새 본문을 노출하지 않고 확인 화면으로 대기한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      await canvas.findByRole("heading", { name: "계정A본문" })
+    ).toBeVisible()
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "미검증 SSR 본문 전달" })
+    )
+    expect(
+      canvas.getByText("로그인 상태를 확인하고 있습니다.")
+    ).toBeVisible()
+    expect(
+      canvas.queryByRole("heading", { name: "미검증SSR본문" })
+    ).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(getRouter().refresh).toHaveBeenCalled()
+    })
   },
 }
 

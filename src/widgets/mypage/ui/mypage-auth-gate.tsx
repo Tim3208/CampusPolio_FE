@@ -59,9 +59,17 @@ export function MypageAuthGate({
   const unregisterOwnerRef = useRef<(() => void) | null>(null)
   const accountSwitchedLockedRef = useRef(false)
   const hasTriggeredInitialServerRefreshRef = useRef(false)
+  const [committedOwnerId, setCommittedOwnerId] = useState<number | null>(
+    ssrVerifiedUserId
+  )
   const [gateState, setGateState] = useState<GateState>("checking")
   const [isSessionExpired, setIsSessionExpired] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
+
+  const hasRenderTimeSsrOwnerConflict =
+    committedOwnerId !== null &&
+    ssrVerifiedUserId !== null &&
+    ssrVerifiedUserId !== committedOwnerId
 
   /** 현재 마이페이지 트리의 소유자 ID를 공통 API 클라이언트에 고정 등록해 하위 폼의 첫 쓰기 요청부터 보호한다. */
   const bindScreenOwner = useCallback((ownerId: number) => {
@@ -166,6 +174,7 @@ export function MypageAuthGate({
         const didRefreshToken = getBrowserRefreshSequence() > refreshSeqBefore
 
         expectedOwnerIdRef.current = user.id
+        setCommittedOwnerId(user.id)
         bindScreenOwner(user.id)
         setIsSessionExpired(false)
         updateGateState("allowed")
@@ -185,6 +194,11 @@ export function MypageAuthGate({
           setIsSessionExpired(false)
           updateGateState("checking")
           router.replace(getLoginRedirectHref())
+          return
+        }
+
+        if (gateStateRef.current === "allowed" && !isSsrUnverified) {
+          // 이미 검증된 본문이 열린 상태에서 경로 이동·재확인 도중 일시적인 네트워크/5xx 장애가 발생해도 작성 중인 하위 폼을 언마운트하지 않는다.
           return
         }
 
@@ -270,7 +284,7 @@ export function MypageAuthGate({
     window.location.reload()
   }
 
-  if (gateState === "account-switched") {
+  if (gateState === "account-switched" || hasRenderTimeSsrOwnerConflict) {
     return (
       <main className="flex flex-1 items-center justify-center bg-[#f5f8fb] px-6 py-16">
         <div
@@ -326,7 +340,7 @@ export function MypageAuthGate({
     )
   }
 
-  if (gateState !== "allowed") {
+  if (gateState !== "allowed" || isSsrUnverified) {
     return (
       <main className="flex flex-1 items-center justify-center bg-[#f5f8fb] px-6 py-16">
         <p className="text-sm text-gray-03">로그인 상태를 확인하고 있습니다.</p>

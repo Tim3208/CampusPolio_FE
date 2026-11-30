@@ -1659,7 +1659,7 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
         "end:POST /api/auth/login",
       ])
 
-      // Web Locks 미지원 환경에서는 비-읽기 요청의 자동 Refresh·잠금 없는 쓰기 재시도를 허용하지 않고 원 401 오류로 중단하되, 유효 세션의 첫 쓰기는 정상 허용한다.
+      // Web Locks 미지원 환경에서는 잠금 없는 소유자 검증·쓰기 전송 및 쓰기 자동 Refresh 재시도를 모두 401로 차단한다(읽기 요청만 허용).
       const originalLocksDescriptor = Object.getOwnPropertyDescriptor(
         Object.getPrototypeOf(navigator),
         "locks"
@@ -1674,12 +1674,6 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           const url = String(input)
           const method = (init?.method ?? "GET").toUpperCase()
           noLocksCalls.push(`${method} ${url}`)
-          if (url === "/api/users/me") {
-            return jsonResponse(200, {
-              data: { email: "userC@syu.ac.kr", id: 3, universityVerified: true },
-              success: true,
-            })
-          }
           if (url === "/api/projects/first-write") {
             return jsonResponse(200, { data: { saved: true }, success: true })
           }
@@ -1690,17 +1684,21 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           })
         }
 
-        const firstWriteWithoutLocks = await runWithVerifiedBrowserSessionActor(
-          3,
+        await assert.rejects(
           () =>
-            apiRequest<{ saved: boolean }>("/api/projects/first-write", {
-              body: { title: "정상첫쓰기" },
-              method: "POST",
-            })
+            runWithVerifiedBrowserSessionActor(3, () =>
+              apiRequest<{ saved: boolean }>("/api/projects/first-write", {
+                body: { title: "잠금없는첫쓰기차단" },
+                method: "POST",
+              })
+            ),
+          (error: unknown) =>
+            error instanceof ApiError &&
+            error.status === 401 &&
+            error.code === authErrorCodes.authRequired
         )
-        assert.equal(firstWriteWithoutLocks.data?.saved, true)
+        assert.deepEqual(noLocksCalls, [])
 
-        noLocksCalls.length = 0
         await assert.rejects(
           () =>
             apiRequest("/api/profile?no-web-locks=1", {

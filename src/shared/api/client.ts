@@ -230,20 +230,15 @@ async function withCrossTabRefreshAuthLock<T>(
 
 /**
  * 현재 탭 단위 참조 횟수(`activeSharedLockLeaseCount`)로 단일 Web Locks 공유 잠금(`Lifecycle(공유)`)을 유지하며 콜백을 실행한다.
- * 중첩 호출 시에도 `navigator.locks.request`를 중복 요청하지 않아 배타 잠금 대기열과의 FIFO 교착을 방지한다.
- * @param options `allowUnlockedFallback`이 `true`면 Web Locks 미지원 환경에서 첫 쓰기만 잠금 없이 허용한다(자동 재시도는 `false`).
+ * 중첩 호출 시에도 `navigator.locks.request`를 중복 요청하지 않아 배타 잠금 대기열과의 FIFO 교착을 방지하며,
+ * Web Locks 미지원 환경에서는 잠금 없는 소유자 검증·쓰기 전송을 허용하지 않고 `401`로 차단한다.
  * @param callback 공유 잠금 내부에서 실행할 검증·쓰기 작업
  * @returns 작업 결과
  */
 async function withCrossTabSharedAuthLock<T>(
-  callback: () => Promise<T>,
-  options: { allowUnlockedFallback?: boolean } = {}
+  callback: () => Promise<T>
 ): Promise<T> {
   if (!hasCrossTabAuthLockSupport()) {
-    if (options.allowUnlockedFallback) {
-      return callback()
-    }
-
     throw new ApiError(
       "세션 동기화 잠금을 사용할 수 없는 환경이어서 요청을 중단했습니다. 다시 시도해 주세요.",
       401,
@@ -586,13 +581,10 @@ export async function runWithVerifiedBrowserSessionActor<T>(
     )
   }
 
-  return withCrossTabSharedAuthLock(
-    async () => {
-      await ensureCookieActorMatchesInsideSharedLease(expectedActorId)
-      return action()
-    },
-    { allowUnlockedFallback: true }
-  )
+  return withCrossTabSharedAuthLock(async () => {
+    await ensureCookieActorMatchesInsideSharedLease(expectedActorId)
+    return action()
+  })
 }
 
 /**
@@ -1552,18 +1544,15 @@ export async function apiRequest<TData>(
 
   try {
     const response = requiresInitialOwnerVerification
-      ? await withCrossTabSharedAuthLock(
-          async () => {
-            await ensureCookieActorMatchesInsideSharedLease(
-              boundOwnerId,
-              init.signal
-            )
-            requestEpochAtStart = browserAuthEpoch
-            refreshSeqAtStart = completedBrowserRefreshSeq
-            return executeSingleApiRequest<TData>(path, init)
-          },
-          { allowUnlockedFallback: true }
-        )
+      ? await withCrossTabSharedAuthLock(async () => {
+          await ensureCookieActorMatchesInsideSharedLease(
+            boundOwnerId,
+            init.signal
+          )
+          requestEpochAtStart = browserAuthEpoch
+          refreshSeqAtStart = completedBrowserRefreshSeq
+          return executeSingleApiRequest<TData>(path, init)
+        })
       : await executeSingleApiRequest<TData>(path, init)
 
     if (!browserRuntime || browserAuthEpoch === requestEpochAtStart) {
@@ -1665,7 +1654,7 @@ export async function apiRequest<TData>(
               browserAuthEpoch += 1
               completedBrowserRefreshSeq = 0
               knownBrowserActorId = null
-              notifyAuthSessionCleared("session-expired", { broadcast: false })
+              verifiedActorForCurrentSharedLease = null
             }
             throw initialError
           }
