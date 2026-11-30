@@ -160,6 +160,34 @@ export const SsrHydratedFilesUnauthorized: Story = {
   },
 };
 
+export const SsrHydratedFilesAuthCodeOnly: Story = {
+  args: {
+    mode: "edit",
+    projectId: 4808,
+    initialUser: initialOwnerUser,
+    initialProject: initialProjectFixture,
+    initialFiles: undefined,
+    initialFilesError: {
+      code: "ACCESS_TOKEN_EXPIRED",
+      message: "세션이 만료되었습니다.",
+    },
+  },
+  parameters: {
+    docs: {
+      description: {
+        story: "status 없이 세분화된 인증 오류 코드만 전달된 경우에도 로그인 복귀 버튼을 노출합니다.",
+      },
+    },
+  },
+  /** status가 생략된 ACCESS_TOKEN_EXPIRED 코드에서도 로그인하기 복귀 동작이 활성화된다. */
+  async play({ canvasElement }) {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByText("로그인이 만료되어 파일 목록을 불러오지 못했습니다")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "로그인하기" }));
+    await expect(getRouter().push).toHaveBeenCalledWith("/login?next=%2Fprojects%2F4808%2Fedit");
+  },
+};
+
 export const SsrHydratedFilesForbidden: Story = {
   args: {
     mode: "edit",

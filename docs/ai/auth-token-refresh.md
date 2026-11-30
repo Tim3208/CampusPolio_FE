@@ -74,9 +74,11 @@ sequenceDiagram
      - `/api/auth/refresh`
      - `/api/auth/logout`
    - 반면 `/api/auth/email/send`, `/api/auth/email/verify`, `/api/auth/email/resend`는 로그인된 사용자의 `accessToken`을 사용하는 학교 이메일 인증 작업이므로 만료 시 자동 재발급 대상에 포함한다.
-4. **로그인·로그아웃 경합 방어 (`browserAuthEpoch`):**
-   - Refresh가 진행 중일 때 사용자가 명시적으로 로그아웃(`POST /api/auth/logout`)하거나 새로 로그인(`POST /api/auth/login`)하면 `browserAuthEpoch`를 증가시키고 기존 `activeRefreshPromise` 참조를 분리한다.
-   - 대기 중이던 요청이 깨어났을 때 중간에 로그아웃이 발생한 상태라면 만료 전 요청을 재시도하지 않고 원래 `401` 오류를 그대로 반환해 로그아웃 이후 유령 쓰기 요청을 차단한다.
+4. **세션 세대 격리(`browserAuthEpoch`), 지연 도착 401 중복 Refresh 방지(`completedBrowserRefreshSeq`), 진행 중 Refresh 네트워크 취소:**
+   - 로그인(`POST /api/auth/login`), 로그아웃(`POST /api/auth/logout`), 회원탈퇴(`DELETE /api/users/me`)가 시작되거나 완료될 때마다 `browserAuthEpoch`를 증가시키고 `activeBrowserRefreshAbortController.abort()`를 호출해 진행 중인 `POST /api/auth/refresh` 네트워크 요청 자체를 즉시 취소한다.
+   - 요청 시작 시점의 `requestEpochAtStart`와 현재 `browserAuthEpoch`가 조금이라도 달라졌다면(로그아웃뿐 아니라 다른 계정으로 재로그인한 경우도 포함) 지연 도착한 `401`의 Refresh 시작과 Refresh 대기 후 재전송을 모두 차단해 계정 간 쓰기 오염을 원천 방지한다.
+   - 같은 `browserAuthEpoch` 안에서 동시에 출발한 요청 중 두 번째 `401`이 첫 Refresh 완료 이후 뒤늦게 도착한 경우에는 `completedBrowserRefreshSeq > refreshSeqAtStart`를 감지해 중복 `POST /api/auth/refresh` 호출 없이 이미 갱신된 쿠키로 1회만 재시도한다.
+   - `success` 필드가 없는 비정상 HTTP 오류(예: `401 {"code":"ACCESS_TOKEN_EXPIRED"}`)에서도 최상위 `code`·`message`를 보존하고, 반대로 `POST /api/auth/refresh`의 HTTP `200` 응답은 `204` 또는 명시적 `success: true` wrapper가 없으면 형식 오류(`ApiError`)로 거부한다.
 
 ### 2-3. Refresh 실패 분기 및 기존 화면 UX 호환 인증 상태 초기화
 
@@ -86,11 +88,11 @@ sequenceDiagram
 2. **강제 리다이렉트 금지 및 화면별 UX 연동:**
    - `src/shared/api/client.ts` 내부에서 `window.location.href` 등으로 강제 페이지 이동을 수행하지 않는다.
    - `src/shared/api/auth-session.ts`의 경량 구독(`subscribeAuthSession`)을 통해 클라이언트 UI와 각 보호 화면이 자연스럽게 연동된다:
-     - **`AppHeader` (`src/widgets/header/ui/app-header.tsx`):** `cleared`(`session-expired` / `logged-out`) 이벤트 수신 시 경로 변경 없이도 즉시 `isLoggedIn = false` 및 모바일 계정 메뉴 닫힘 상태로 전환하고, 진행 중이던 이전 `getCurrentUser` 응답이 뒤늦게 도착해 상태를 덮어쓰지 않도록 시퀀스 번호로 무효화한다. `authenticated`(`POST /api/auth/login` 성공) 수신 시 `isLoggedIn = true`로 반영한다.
+     - **`AppHeader` (`src/widgets/header/ui/app-header.tsx`):** `cleared`(`session-expired` / `logged-out`) 이벤트 수신 시 경로 변경 없이도 즉시 `isLoggedIn = false` 및 모바일 계정 메뉴 닫힘 상태로 전환하고, 진행 중이던 이전 `getCurrentUser` 응답이 뒤늦게 도착해 상태를 덮어쓰지 않도록 시퀀스 번호로 무효화한다. 또한 경로 이동 시 `getCurrentUser` 조회에서 `401` 미인증과 일시적 네트워크·`5xx` 장애를 구분하여, 이미 로그인된 상태에서 일시 장애가 발생해도 기존 계정 표시를 지우지 않는다.
      - **`ProjectEditor` (`editor-error.ts`, `project-editor-form.tsx`):** 작성 중인 초안 유실을 막기 위해 페이지 이동 없이 기존의 `"로그인이 필요합니다"` 대화상자(`next` 복귀 경로 유지)를 그대로 표시한다.
      - **`ProfileSettingsForm`:** 저장 중 Refresh `401` 발생 시 입력한 닉네임·소개글을 보존한 채 401 안내 문구를 표시한다.
      - **`VerifyEmailPage`:** `status === 401`일 때만 `next` 경로를 보존해 `/login`으로 이동하고, Refresh `5xx`/네트워크 오류 시에는 현재 화면을 유지하며 `"다시 불러오기"` 복구 버튼을 제공한다.
-     - **`MypageAuthGate` (`src/widgets/mypage/ui/mypage-auth-gate.tsx`):** 초기 사용자 확인 시 `accessToken`이 만료되어 있으면 자동 Refresh 후 정상 진입한다. 최종 `401`일 때만 `/login?next=/mypage`로 이동하며, `5xx`/네트워크 오류 시에는 로그인 만료로 단정하지 않고 일시 오류 안내와 `"다시 시도"` 버튼을 표시한다. 또한 이미 진입한 상태에서 명시적 로그아웃(`reason === "logged-out"`)이 발생하면 로그인 화면으로 이동한다.
+     - **`MypageAuthGate` (`src/widgets/mypage/ui/mypage-auth-gate.tsx`):** 초기 사용자 확인 시 `accessToken`이 만료되어 있으면 자동 Refresh 후 정상 진입한다. 최종 `401` 또는 진입 이후 `cleared`(`logged-out` / `session-expired`) 이벤트 발생 시 진행 중 조회 시퀀스를 무효화하고 보호 본문을 닫은 뒤 `/login?next=...`로 이동하며, `5xx`/네트워크 오류 시에는 로그인 만료로 단정하지 않고 일시 오류 안내와 `"다시 시도"` 버튼을 표시한다.
 
 ### 2-4. SSR 환경 안전성 및 다중 사용자 격리
 
@@ -161,10 +163,10 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
 |---|---|---|
 | 타입 검사 | `npx tsc --noEmit --incremental false` | **통과 (`exit 0`)** |
 | 정적 린트 | `npm run lint` | **통과 (`0 errors / 0 warnings`)** |
-| 계약 및 인증/Refresh 자동화 테스트 | `npm run test:contract` | **통과 (`16/16`)** — `auth-token-refresh.test.mts` 6개 통합 스위트(정상 로그인·쿠키 요청, `ACCESS_TOKEN_EXPIRED` 자동 Refresh 및 GET/JSON/`FormData`/`204` 1회 재시도, `ReadableStream` 재시도 제외, 4중 동시 요청 Single-flight 단 1회 Refresh 및 해제 후 재동작, `ACCESS_TOKEN_INVALID`·`AUTH_REQUIRED`·`UNAUTHORIZED`·무코드 401 비재발급, 에디터 4개 코드 매핑, Refresh `401` 단일 초기화 이벤트 발행 및 Refresh 네트워크/`503` 미초기화 전파, 인증 경로 쿼리/슬래시 제외·재시도 후 재차 401 중단·`AbortSignal` 개별/사전 취소·로그아웃 경합 쓰기 차단, SSR 다중 요청 격리 및 내장 Mock 세션 회전·`mock-expired` 복구) + 기존 계약 테스트 `10/10` 통과 |
+| 계약 및 인증/Refresh 자동화 테스트 | `npm run test:contract` | **통과 (`16/16`)** — `auth-token-refresh.test.mts` 6개 통합 스위트(정상 로그인·쿠키 요청, `ACCESS_TOKEN_EXPIRED` 자동 Refresh 및 GET/JSON/`FormData`/`204` 1회 재시도, 무-`success` 401 코드 보존 및 빈 `{}` Refresh 200 거부, `ReadableStream` 재시도 제외, 동시 요청 Single-flight 및 지연 도착 동시 401의 중복 Refresh 방지, `ACCESS_TOKEN_INVALID`·`AUTH_REQUIRED`·`UNAUTHORIZED`·무코드 401 비재발급, 에디터 4개 코드 매핑, Refresh `401` 단일 초기화 이벤트 발행 및 Refresh 네트워크/`503` 미초기화 전파, 인증 경로 쿼리/슬래시 제외·재시도 후 재차 401 중단·`AbortSignal` 개별/사전 취소·로그아웃 시 진행 중 Refresh 즉시 `abort`·계정 전환 시 이전 세대 쓰기 재전송 차단, SSR 다중 요청 격리 및 내장 Mock 세션 회전·`mock-other` 대학 인증 상태 보존·`mock-expired` 복구) + 기존 계약 테스트 `10/10` 통과 |
 | 방문 분석 단위 테스트 | `npm run test:analytics` | **통과 (`11/11`)** |
 | 프로덕션 앱 빌드 | `npm run build` | **통과 (`exit 0`, Next.js 16.4.6 Turbopack)** |
-| Storybook 기능·접근성(`a11y: error`) | `npm run test:storybook` | **통과 (`32개 파일 · 354/354 스토리`)** — `AppHeader`(`AccessTokenRefreshSuccess`, `SessionExpiredReset` 추가 포함 11개) 및 `MypageAuthGate`(`AllowedAfterTokenRefresh`, `RedirectOnRefreshUnauthorized`, `TemporaryServerErrorRecovery` 신규 3개) 포함 전수 통과 |
+| Storybook 기능·접근성(`a11y: error`) | `npm run test:storybook` | **통과 (`32개 파일 · 359/359 스토리`)** — `AppHeader`(재발급 성공·세션 만료 초기화·일시 장애 로그인 보존 포함 12개), `MypageAuthGate`(재발급 진입·Refresh 401 이동·503 복구 재시도·진입 후 세션 만료 이동 신규 4개), `ProjectEditorForm`/`ProjectEditorPage`(세분화 인증 코드 복귀 및 파일 목록 자동 재발급 추가) 포함 전수 통과 |
 | Storybook 시각 회귀 | `npm run test:visual` | **통과 (`10개 파일 · 12/12 기준 화면`)** |
 
 ### 4-2. 실서버 통합 확인 체크리스트 (Mock/단위 검증과 별도)
@@ -178,4 +180,16 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
 
 ### 4-3. 독립 코드·설계 검수 기록 (`codex` CLI — `gpt-6.2-sol`, `medium`)
 
-- 검수 진행 후 결과 및 반영 내역을 아래에 기록한다.
+1. **1차 독립 검수 (`head 30179a26`, 판정: `BLOCK`):**
+   - **P0 (반영 완료):** 요청 대기 중 다른 계정으로 로그인(`browserAuthEpoch` 변경)했을 때 이전 세대 요청이 새 계정 세션으로 재전송되거나 지연 `401`이 새 세션에서 Refresh를 시작하던 문제를 `browserAuthEpoch !== requestEpochAtStart` 전·후 이중 검사로 차단함.
+   - **P1 (반영 완료):**
+     - 로그아웃·로그인·회원탈퇴 시작 시 진행 중인 `POST /api/auth/refresh`에 전용 `AbortController`를 연결해 네트워크 요청 자체를 즉시 취소함.
+     - 동시에 전송된 요청 중 두 번째 `401`이 첫 Refresh 완료 직후 도착할 때 `completedBrowserRefreshSeq > refreshSeqAtStart`로 감지해 중복 Refresh 없이 1회만 재시도하도록 보강함.
+     - `MypageAuthGate`가 `session-expired`에서도 보호 본문을 즉시 닫고 로그인으로 이동하며, 조회 시퀀스(`verifyRequestId`)로 늦은 응답 역전을 차단함.
+     - `success` 필드가 없는 비-2xx 오류 JSON에서도 최상위 `code`·`message`를 보존하고, `POST /api/auth/refresh`의 `200 {}` 응답을 형식 오류로 거부함.
+     - `AppHeader`가 경로 조회 중 `5xx`/네트워크 일시 장애를 만났을 때 기존 로그인 표시를 지우지 않도록 `401`과 일시 오류를 분리함.
+   - **P2 (반영 완료):**
+     - `mock-auth.ts` 세션 회전 시 `forceVerified`(`mock-other` 등 대학 인증 상태)를 새 세션 토큰에 보존함.
+     - `MypageAuthGate` 스토리 카운터를 매 실행 초기화하고 `503` 복구 시 두 번째 Refresh 실행까지 단언함.
+     - `ProjectEditorForm` 및 `ProjectEditorPage` 스토리에 신규 인증 코드(`AUTH_REQUIRED`, `ACCESS_TOKEN_EXPIRED`) 복귀·자동 재발급 케이스를 추가함.
+2. **2차 독립 재검수:** 아래에 결과를 이어서 기록한다.

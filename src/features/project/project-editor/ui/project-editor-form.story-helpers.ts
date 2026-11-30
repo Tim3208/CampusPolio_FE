@@ -99,7 +99,8 @@ async function recordRequest(request: Request, current: Session) {
         : null,
     };
   } else if (request.method !== "GET" && request.method !== "DELETE") {
-    body = await request.json();
+    const rawText = await request.text();
+    body = rawText.trim() ? JSON.parse(rawText) : null;
   }
   const url = new URL(request.url);
   current.requests.push({ method: request.method, path: url.pathname, search: url.search, contentType, body });
@@ -209,6 +210,12 @@ export const editorHandlers = [
     }
     if (current.scenario === "files-load-unauthorized") {
       return errorResponse(401, "UNAUTHORIZED", "세션이 만료되었습니다.");
+    }
+    if (current.scenario === "files-load-auth-required") {
+      return errorResponse(401, "AUTH_REQUIRED", "로그인이 필요합니다.");
+    }
+    if (current.scenario === "files-load-expired-refresh" && current.fileListReads === 1) {
+      return errorResponse(401, "ACCESS_TOKEN_EXPIRED", "액세스 토큰이 만료되었습니다.");
     }
     if (current.scenario === "files-load-forbidden-retry" && current.fileListReads === 1) {
       return errorResponse(403, "PROJECT_FORBIDDEN", "프로젝트 소유자만 파일 목록을 조회할 수 있습니다.");
@@ -333,6 +340,12 @@ export const editorHandlers = [
     }
     current.files = current.files.filter((item) => item.fileId !== fileId);
     return HttpResponse.json({ success: true });
+  }),
+  http.post("/api/auth/refresh", async ({ request }) => {
+    const current = session;
+    await recordRequest(request, current);
+    if (current.disposed) return disposedResponse();
+    return HttpResponse.json({ success: true, data: editorUser });
   }),
 ];
 

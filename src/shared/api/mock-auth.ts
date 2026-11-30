@@ -69,12 +69,17 @@ export type MockApiExecution<TData> = {
   clearAccessToken?: boolean
 }
 
+type MockIssuedSession = {
+  userId: number
+  forceVerified: boolean
+}
+
 type MockRuntimeStore = {
   profile: MockProfile | null
   portfolios: MockPortfolio[]
   nextPortfolioId: number
   nextSessionId: number
-  issuedSessions: Map<string, number>
+  issuedSessions: Map<string, MockIssuedSession>
   verifiedUserIds: Set<number>
   loggedOutTokens: Set<string>
 }
@@ -148,7 +153,7 @@ function getMockStore(): MockRuntimeStore {
 
   if (!globalHolder[mockStoreGlobalKey]) {
     globalHolder[mockStoreGlobalKey] = {
-      issuedSessions: new Map<string, number>(),
+      issuedSessions: new Map<string, MockIssuedSession>(),
       loggedOutTokens: new Set<string>(),
       nextPortfolioId: 3,
       nextSessionId: 1,
@@ -272,11 +277,15 @@ function extractMockAccessTokenValue(headers?: HeadersInit): string | undefined 
 }
 
 /**
- * 로그인 시점마다 다른 세션과 충돌하지 않는 고유한 Mock 세션 토큰을 발급해 저장소에 연결한다.
+ * 로그인 또는 토큰 회전 시점마다 다른 세션과 충돌하지 않는 고유한 Mock 세션 토큰을 발급해 저장소에 연결한다.
  * @param userId 로그인한 Mock 사용자 ID
+ * @param forceVerified 픽스처 또는 이전 세션에서 강제 적용된 대학 인증 상태 보존 여부
  * @returns 새로 발급된 고유 accessToken 문자열
  */
-function issueUniqueMockSessionToken(userId: number): string {
+function issueUniqueMockSessionToken(
+  userId: number,
+  forceVerified = false
+): string {
   const store = getMockStore()
   const sequence = store.nextSessionId
   store.nextSessionId += 1
@@ -286,7 +295,10 @@ function issueUniqueMockSessionToken(userId: number): string {
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
   const token = `mock-sess-${sequence}-${randomSuffix}`
 
-  store.issuedSessions.set(token, userId)
+  store.issuedSessions.set(token, {
+    forceVerified,
+    userId,
+  })
   return token
 }
 
@@ -308,9 +320,12 @@ function resolveMockActor(headers?: HeadersInit): MockSessionActor | null {
     return null
   }
 
-  const issuedUserId = store.issuedSessions.get(tokenValue)
-  if (issuedUserId !== undefined) {
-    return resolveMockUserById(issuedUserId)
+  const issuedSession = store.issuedSessions.get(tokenValue)
+  if (issuedSession !== undefined) {
+    return resolveMockUserById(
+      issuedSession.userId,
+      issuedSession.forceVerified
+    )
   }
 
   if (tokenValue === "mock-other") {
@@ -992,8 +1007,15 @@ export function resolveMockApiExecution<TData>(
         : incomingToken === "mock-member"
           ? 101
           : 1
-    const issuedAccessToken = issueUniqueMockSessionToken(loginUserId)
-    const loggedInUser = resolveMockUserById(loginUserId)
+    const forceVerified =
+      incomingToken === "mock-other" ||
+      incomingToken === "mock-verified" ||
+      incomingToken === "mock-member"
+    const issuedAccessToken = issueUniqueMockSessionToken(
+      loginUserId,
+      forceVerified
+    )
+    const loggedInUser = resolveMockUserById(loginUserId, forceVerified)
 
     return {
       issuedAccessToken,
@@ -1024,7 +1046,10 @@ export function resolveMockApiExecution<TData>(
       store.issuedSessions.delete(incomingToken)
     }
 
-    const issuedAccessToken = issueUniqueMockSessionToken(actor.id)
+    const issuedAccessToken = issueUniqueMockSessionToken(
+      actor.id,
+      actor.universityVerified
+    )
 
     return {
       issuedAccessToken,

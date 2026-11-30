@@ -339,6 +339,77 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
           err.code === authErrorCodes.accessTokenExpired
       )
       assert.equal(calls.length, 1)
+
+      // 6. success 필드가 생략된 401 JSON({"code":"ACCESS_TOKEN_EXPIRED"})도 코드를 보존해 자동 Refresh를 수행한다.
+      calls.length = 0
+      let rawErrorExpired = true
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        calls.push({
+          body: init?.body,
+          cache: init?.cache,
+          contentType: new Headers(init?.headers).get("content-type"),
+          credentials: init?.credentials,
+          method: (init?.method ?? "GET").toUpperCase(),
+          url,
+        })
+
+        if (url === authApiPaths.refresh) {
+          rawErrorExpired = false
+          return jsonResponse(200, {
+            data: { email: "student@syu.ac.kr", id: 1, universityVerified: true },
+            success: true,
+          })
+        }
+
+        if (rawErrorExpired) {
+          return jsonResponse(401, {
+            code: authErrorCodes.accessTokenExpired,
+            message: "만료 토큰(무-success wrapper)",
+          })
+        }
+
+        return jsonResponse(200, { data: { recovered: true }, success: true })
+      }
+
+      const rawErrorRecovered = await apiRequest<{ recovered: boolean }>("/api/users/me")
+      assert.equal(rawErrorRecovered.data?.recovered, true)
+      assert.equal(calls.length, 3)
+
+      // 7. Refresh HTTP 200 응답에 명시적 success: true가 없는 빈 객체({})면 유효 재발급으로 인정하지 않고 원 요청을 재전송하지 않는다.
+      calls.length = 0
+      events.length = 0
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        calls.push({
+          body: init?.body,
+          cache: init?.cache,
+          contentType: new Headers(init?.headers).get("content-type"),
+          credentials: init?.credentials,
+          method: (init?.method ?? "GET").toUpperCase(),
+          url,
+        })
+
+        if (url === authApiPaths.refresh) {
+          return jsonResponse(200, {})
+        }
+
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "Access Token 만료",
+          success: false,
+        })
+      }
+
+      await assert.rejects(
+        () => apiRequest("/api/users/me"),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.status === 200 &&
+          err.message === "서버 응답 형식이 올바르지 않습니다."
+      )
+      assert.equal(calls.length, 2)
+      assert.deepEqual(events, [])
     } finally {
       unsubscribe()
     }
@@ -425,6 +496,67 @@ test("4단계 Single-flight: 동시 다중 ACCESS_TOKEN_EXPIRED 발생 시 Refre
     assert.equal(
       calls.filter((entry) => entry === "POST /api/auth/refresh").length,
       1
+    )
+
+    // 동시에 출발한 두 요청 중 두 번째 401이 첫 Refresh 완료 이후 뒤늦게 도착하더라도 중복 Refresh를 호출하지 않고 새 토큰으로 1회 재시도한다.
+    refreshed = false
+    calls.length = 0
+    let releaseDelayed401!: () => void
+    let slowFirstAttemptSeen = false
+
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? "GET").toUpperCase()
+      calls.push(`${method} ${url}`)
+
+      if (url === authApiPaths.refresh) {
+        refreshed = true
+        return jsonResponse(200, {
+          data: { email: "s@syu.ac.kr", id: 1, universityVerified: true },
+          success: true,
+        })
+      }
+
+      if (url === "/api/projects/slow" && !slowFirstAttemptSeen) {
+        slowFirstAttemptSeen = true
+        await new Promise<void>((resolve) => {
+          releaseDelayed401 = resolve
+        })
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "같은 구 토큰으로 보낸 지연 401",
+          success: false,
+        })
+      }
+
+      if (!refreshed) {
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "만료됨",
+          success: false,
+        })
+      }
+
+      return jsonResponse(200, { data: { path: url }, success: true })
+    }
+
+    const fastReq = apiRequest<{ path: string }>("/api/projects/fast")
+    const slowReq = apiRequest<{ path: string }>("/api/projects/slow")
+
+    const fastRes = await fastReq
+    assert.equal(fastRes.data?.path, "/api/projects/fast")
+    assert.equal(
+      calls.filter((entry) => entry === "POST /api/auth/refresh").length,
+      1
+    )
+
+    releaseDelayed401()
+    const slowRes = await slowReq
+    assert.equal(slowRes.data?.path, "/api/projects/slow")
+    assert.equal(
+      calls.filter((entry) => entry === "POST /api/auth/refresh").length,
+      1,
+      "첫 Refresh 완료 후 뒤늦게 도착한 동시 요청의 401은 중복 Refresh를 호출하지 않아야 합니다."
     )
   })
 })
@@ -744,9 +876,9 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
     )
     assert.deepEqual(abortCalls, ["GET /api/projects/1"])
 
-    // 9-D. Refresh 대기 도중 명시적 로그아웃이 완료되면 만료 이전 쓰기 요청을 재전송하지 않는다.
+    // 9-D. Refresh 대기 도중 명시적 로그아웃이 시작되면 진행 중인 Refresh fetch가 즉시 abort되고 만료 전 쓰기 요청도 재전송하지 않는다.
     const logoutRaceCalls: string[] = []
-    let releaseRaceRefresh!: () => void
+    let capturedRefreshSignal: AbortSignal | null | undefined
 
     globalThis.fetch = async (input, init) => {
       const url = String(input)
@@ -757,12 +889,17 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       }
 
       if (url === authApiPaths.refresh) {
-        await new Promise<void>((resolve) => {
-          releaseRaceRefresh = resolve
-        })
-        return jsonResponse(200, {
-          data: { email: "s@syu.ac.kr", id: 1, universityVerified: true },
-          success: true,
+        capturedRefreshSignal = init?.signal
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              const abortErr = new Error("Refresh aborted by logout")
+              abortErr.name = "AbortError"
+              reject(abortErr)
+            },
+            { once: true }
+          )
         })
       }
 
@@ -778,8 +915,14 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       method: "PATCH",
     })
     await new Promise((resolve) => setTimeout(resolve, 15))
+    assert.equal(capturedRefreshSignal?.aborted, false)
+
     await apiRequest(authApiPaths.logout, { method: "POST" })
-    releaseRaceRefresh()
+    assert.equal(
+      capturedRefreshSignal?.aborted,
+      true,
+      "로그아웃이 시작되면 진행 중인 POST /api/auth/refresh 네트워크 요청 자체가 즉시 abort되어야 합니다."
+    )
 
     await assert.rejects(
       () => pendingWrite,
@@ -790,6 +933,96 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
         .length,
       1,
       "로그아웃 이후에는 만료 전 쓰기 요청이 재전송되지 않아야 합니다."
+    )
+
+    // 9-E. 계정 전환(login) 경합 방어: 계정 A의 쓰기 요청이 Refresh 대기 중이거나 지연 401을 받을 때 계정 B로 로그인하면 A의 쓰기가 B의 세션으로 재전송되지 않는다.
+    const switchCalls: string[] = []
+    let releaseDelayedUserA401!: () => void
+    let sawFirstProfilePatch = false
+
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      switchCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+
+      if (url === authApiPaths.login) {
+        return jsonResponse(200, {
+          data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
+          success: true,
+        })
+      }
+
+      if (url === authApiPaths.refresh) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              const abortErr = new Error("Refresh aborted by login")
+              abortErr.name = "AbortError"
+              reject(abortErr)
+            },
+            { once: true }
+          )
+        })
+      }
+
+      if (url === "/api/profile" && !sawFirstProfilePatch) {
+        sawFirstProfilePatch = true
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "계정 A 만료",
+          success: false,
+        })
+      }
+
+      if (url === "/api/profile?delayed=1") {
+        await new Promise<void>((resolve) => {
+          releaseDelayedUserA401 = resolve
+        })
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "계정 A 지연 만료",
+          success: false,
+        })
+      }
+
+      return jsonResponse(200, { data: { updated: true }, success: true })
+    }
+
+    const userAWaitingRefresh = apiRequest("/api/profile", {
+      body: { nickname: "계정A닉네임" },
+      method: "PATCH",
+    })
+    const userADelayed401 = apiRequest("/api/profile?delayed=1", {
+      body: { nickname: "계정A지연닉네임" },
+      method: "PATCH",
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    await apiRequest(authApiPaths.login, {
+      body: { idToken: "user-b-google-token" },
+      method: "POST",
+    })
+
+    await assert.rejects(
+      () => userAWaitingRefresh,
+      (error: unknown) => error instanceof ApiError && error.status === 401
+    )
+
+    releaseDelayedUserA401()
+    await assert.rejects(
+      () => userADelayed401,
+      (error: unknown) => error instanceof ApiError && error.status === 401
+    )
+
+    assert.equal(
+      switchCalls.filter((entry) => entry === "PATCH /api/profile").length,
+      1,
+      "계정 B 로그인 이후에는 계정 A의 프로필 수정이 절대 재전송되지 않아야 합니다."
+    )
+    assert.equal(
+      switchCalls.filter((entry) => entry === "POST /api/auth/refresh").length,
+      1,
+      "계정 전환 이후 뒤늦게 도착한 이전 세대 401은 새 세션에서 Refresh를 시작하지 않아야 합니다."
     )
   })
 })
@@ -910,6 +1143,16 @@ test("10단계 로그아웃·SSR 격리·Mock 호환: SSR에서는 전역 상태
     assert.equal(autoRecoveredMe.success, true);
     assert.equal(autoRecoveredMe.data.id, 1);
     assert.equal(cookieJar.startsWith("accessToken=mock-sess-"), true);
+
+    // 3-B. 대학 인증이 강제된 픽스처(mock-other)로 Refresh 회전 시 새 토큰에서도 universityVerified: true가 보존된다.
+    cookieJar = "accessToken=mock-other";
+    const otherRefresh = await apiRequest(authApiPaths.refresh, { method: "POST" });
+    assert.equal(otherRefresh.data.id, 2);
+    assert.equal(otherRefresh.data.universityVerified, true);
+    assert.equal(cookieJar.startsWith("accessToken=mock-sess-"), true);
+    const otherMeAfterRotate = await apiRequest("/api/users/me");
+    assert.equal(otherMeAfterRotate.data.id, 2);
+    assert.equal(otherMeAfterRotate.data.universityVerified, true);
 
     // 4. 로그아웃 -> 쿠키 삭제 + cleared:logged-out 이벤트 + 이후 Refresh 호출 시 401 AUTH_REQUIRED
     events.length = 0;

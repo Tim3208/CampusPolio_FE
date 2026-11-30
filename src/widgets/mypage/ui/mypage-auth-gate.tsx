@@ -1,7 +1,7 @@
 "use client"
 
 import { usePathname, useRouter } from "next/navigation"
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { getCurrentUser } from "@/entities/user"
 import { ApiError, subscribeAuthSession } from "@/shared/api"
@@ -22,6 +22,7 @@ type GateState = "checking" | "allowed" | "temporary-error"
 export function MypageAuthGate({ children }: MypageAuthGateProps) {
   const pathname = usePathname()
   const router = useRouter()
+  const verifyRequestId = useRef(0)
   const [gateState, setGateState] = useState<GateState>("checking")
   const [retryCount, setRetryCount] = useState(0)
 
@@ -35,7 +36,8 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
   }, [pathname])
 
   useEffect(() => {
-    let ignore = false
+    const requestId = verifyRequestId.current + 1
+    verifyRequestId.current = requestId
 
     /**
      * 현재 로그인 상태를 확인하고 401 인증 만료·비로그인일 때만 로그인 화면으로 이동한다.
@@ -45,11 +47,11 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
       try {
         await getCurrentUser({ cache: "no-store" })
 
-        if (!ignore) {
+        if (verifyRequestId.current === requestId) {
           setGateState("allowed")
         }
       } catch (error) {
-        if (ignore) {
+        if (verifyRequestId.current !== requestId) {
           return
         }
 
@@ -65,13 +67,17 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
     void verifyUser()
 
     return () => {
-      ignore = true
+      if (verifyRequestId.current === requestId) {
+        verifyRequestId.current += 1
+      }
     }
   }, [getLoginRedirectHref, retryCount, router])
 
   useEffect(() => {
     return subscribeAuthSession((event) => {
-      if (event.type === "cleared" && event.reason === "logged-out") {
+      verifyRequestId.current += 1
+
+      if (event.type === "cleared") {
         setGateState("checking")
         router.replace(getLoginRedirectHref())
       }

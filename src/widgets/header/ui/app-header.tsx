@@ -7,21 +7,30 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CircleUserRound, FolderArchive, Images, Search, Settings, Upload } from "lucide-react";
 
 import { getCurrentUser } from "@/entities/user";
-import { subscribeAuthSession } from "@/shared/api";
+import { ApiError, subscribeAuthSession } from "@/shared/api";
 import { appRoutes } from "@/shared/config";
 import { Button } from "@/shared/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/shared/ui/dropdown-menu";
 
+type HeaderSessionProbeStatus =
+  | "authenticated"
+  | "unauthenticated"
+  | "transient-error";
+
 /**
- * 브라우저에서 현재 로그인 사용자를 조회한다.
- * @returns 로그인 상태 여부
+ * 브라우저에서 현재 로그인 사용자를 조회하고 401 미인증과 일시적 네트워크·서버 오류를 구분한다.
+ * @returns 헤더 인증 조회 결과 상태
  */
-async function getIsLoggedIn() {
+async function probeHeaderSessionStatus(): Promise<HeaderSessionProbeStatus> {
   try {
     await getCurrentUser({ cache: "no-store" });
-    return true;
-  } catch {
-    return false;
+    return "authenticated";
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      return "unauthenticated";
+    }
+
+    return "transient-error";
   }
 }
 
@@ -41,10 +50,21 @@ export function AppHeader() {
     const requestId = authCheckRequestId.current + 1;
     authCheckRequestId.current = requestId;
 
-    getIsLoggedIn().then((nextIsLoggedIn) => {
-      if (authCheckRequestId.current === requestId) {
-        setIsLoggedIn(nextIsLoggedIn);
+    probeHeaderSessionStatus().then((status) => {
+      if (authCheckRequestId.current !== requestId) {
+        return;
       }
+
+      if (status === "authenticated") {
+        setIsLoggedIn(true);
+        return;
+      }
+
+      if (status === "unauthenticated") {
+        setIsLoggedIn(false);
+        setIsAccountMenuOpen(false);
+      }
+      // 일시적인 네트워크·5xx 오류에서는 이미 확인된 로그인 표시를 임의로 지우지 않는다.
     });
 
     return () => {

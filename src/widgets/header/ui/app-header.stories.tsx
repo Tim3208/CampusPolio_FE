@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite";
 import { getRouter } from "@storybook/nextjs-vite/navigation.mock";
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import { apiRequest } from "@/shared/api";
+import { apiRequest, notifyAuthSessionAuthenticated } from "@/shared/api";
 import { AppHeader } from "./app-header";
 import { headerRequests, headerUserHandlers, releaseHeaderUser, resetHeaderRequests } from "./app-header.story-helpers";
 
@@ -133,5 +133,36 @@ export const SessionExpiredReset: Story = {
       expect(canvas.getAllByRole("link", { name: "로그인" })[0]).toBeVisible();
     });
     expect(canvas.queryByRole("link", { name: "마이페이지" })).not.toBeInTheDocument();
+  },
+};
+export const TransientRefreshFailureKeepsAuthenticatedUi: Story = {
+  parameters: { msw: { handlers: headerUserHandlers("refresh-503-after-authenticated") } },
+  /** 로그인 상태에서 Refresh가 503 일시 오류로 실패해도 비로그인으로 오판하지 않고 기존 계정 표시를 유지한다. */
+  render: () => (
+    <>
+      <AppHeader />
+      <button type="button" onClick={() => notifyAuthSessionAuthenticated()}>
+        로그인 상태 반영
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void apiRequest("/api/profile", { method: "PATCH", body: { nickname: "일시장애" } }).catch(() => {});
+        }}
+      >
+        일시 장애 요청 실행
+      </button>
+    </>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await waitFor(() => expect(headerRequests).toHaveLength(2));
+    await userEvent.click(canvas.getByRole("button", { name: "로그인 상태 반영" }));
+    if (window.innerWidth < 768) await expect(await canvas.findByRole("button", { name: "계정 메뉴" })).toBeVisible();
+    else await expect(await canvas.findByRole("link", { name: "마이페이지" })).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "일시 장애 요청 실행" }));
+    await waitFor(() => expect(headerRequests).toHaveLength(4));
+    if (window.innerWidth < 768) await expect(canvas.getByRole("button", { name: "계정 메뉴" })).toBeVisible();
+    else await expect(canvas.getByRole("link", { name: "마이페이지" })).toBeVisible();
   },
 };
