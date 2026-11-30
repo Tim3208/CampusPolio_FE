@@ -824,8 +824,8 @@ function matchesKnownNonThumbnailEphemeralUrl(
 
 /**
  * 문자열에 서버가 저장·재조회할 수 없는 브라우저 로컬 임시 URL(`blob:` 또는 `data:`)이
- * 포함되어 있는지 판별한다.
- * @param value 검사할 URL 또는 텍스트
+ * 포함되어 있는지 판별한다. Markdown 이미지·링크 AST URL과 평문/HTML 속성을 함께 검사한다.
+ * @param value 검사할 URL 또는 Markdown 텍스트
  * @returns 브라우저 로컬 임시 스킴이 포함되면 true
  */
 function containsLocalTransientUrl(value: string): boolean {
@@ -833,6 +833,12 @@ function containsLocalTransientUrl(value: string): boolean {
 
   if (!trimmed) {
     return false
+  }
+
+  for (const parsedUrl of extractMarkdownImageUrls(value)) {
+    if (/^(?:blob|data):/i.test(parsedUrl.trim())) {
+      return true
+    }
   }
 
   const singleDecoded = decodeHtmlEntitiesSinglePass(trimmed)
@@ -847,12 +853,12 @@ function containsLocalTransientUrl(value: string): boolean {
 }
 
 /**
- * 쓰기 대상 필드들에 원본 저장값을 보존할 수 없는 임시 URL이 포함되어 있는지 검사한다.
- * 대표 이미지(`thumbnail`)는 백엔드가 S3 경로로 저장하고 조회 시 30분마다 프리사인드 URL을
- * 갱신하므로 브라우저 로컬 스킴(`blob:`, `data:`)과 `CONTENT_IMAGE` 등 비-대표 이미지 업로드 URL만 차단하고,
- * 본문 등 나머지 필드는 본문 이미지 갱신 로직이 확정되기 전까지 임시 서명 URL 유입을 계속 차단한다.
- * @param input 제목, 설명, 본문, 썸네일, 태그 및 알려진 임시 URL 집합
- * @returns 발견된 원본 보존 불가 사유 또는 null
+ * 쓰기 대상 필드들에 저장할 수 없는 로컬 임시 URL(`blob:`, `data:`) 또는
+ * 비-대표 이미지 업로드 URL의 대표 이미지 유입이 있는지 검사한다.
+ * 백엔드 최종 계약에 따라 대표 이미지(`thumbnail`, 최대 4,096자)와 본문 이미지(`content` Markdown)
+ * 모두 서버가 발급한 S3 프리사인드 URL 전송을 허용한다.
+ * @param input 제목, 설명, 본문, 썸네일, 태그 및 비-대표 이미지 추적 집합
+ * @returns 발견된 저장 불가 사유 또는 null
  */
 export function findUnrestorableProjectOriginIssue(input: {
   title?: string
@@ -866,7 +872,6 @@ export function findUnrestorableProjectOriginIssue(input: {
   const {
     content,
     description,
-    knownEphemeralUrls,
     knownNonThumbnailEphemeralUrls,
     tags,
     thumbnail,
@@ -880,31 +885,21 @@ export function findUnrestorableProjectOriginIssue(input: {
     return "thumbnail-ephemeral"
   }
 
-  if (containsEphemeralProjectAssetReference(content, knownEphemeralUrls)) {
+  if (containsLocalTransientUrl(content)) {
     return "content-ephemeral"
   }
 
-  if (
-    typeof description === "string" &&
-    containsEphemeralProjectAssetReference(description, knownEphemeralUrls)
-  ) {
+  if (typeof description === "string" && containsLocalTransientUrl(description)) {
     return "description-ephemeral"
   }
 
-  if (
-    typeof title === "string" &&
-    containsEphemeralProjectAssetReference(title, knownEphemeralUrls)
-  ) {
+  if (typeof title === "string" && containsLocalTransientUrl(title)) {
     return "title-ephemeral"
   }
 
   if (
     Array.isArray(tags) &&
-    tags.some(
-      (tag) =>
-        typeof tag === "string" &&
-        containsEphemeralProjectAssetReference(tag, knownEphemeralUrls)
-    )
+    tags.some((tag) => typeof tag === "string" && containsLocalTransientUrl(tag))
   ) {
     return "tags-ephemeral"
   }
@@ -965,18 +960,13 @@ export function validateProjectWritePayload(
     }
   }
 
-  if (
-    containsEphemeralProjectAssetReference(
-      rawTitle,
-      options.knownEphemeralUrls
-    )
-  ) {
+  if (containsLocalTransientUrl(rawTitle)) {
     return {
       ok: false,
       field: "title",
       code: "INVALID_REQUEST",
       message:
-        "프로젝트 제목에 만료되는 임시 파일 URL을 포함할 수 없습니다.",
+        "프로젝트 제목에 브라우저 임시 주소(blob/data)를 포함할 수 없습니다.",
     }
   }
 
@@ -992,18 +982,13 @@ export function validateProjectWritePayload(
     }
   }
 
-  if (
-    containsEphemeralProjectAssetReference(
-      input.description,
-      options.knownEphemeralUrls
-    )
-  ) {
+  if (containsLocalTransientUrl(input.description)) {
     return {
       ok: false,
       field: "description",
       code: "INVALID_REQUEST",
       message:
-        "프로젝트 요약 설명에 만료되는 임시 파일 URL이 포함되어 있어 전체 저장을 중단합니다.",
+        "프로젝트 요약 설명에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다.",
     }
   }
 
@@ -1025,18 +1010,13 @@ export function validateProjectWritePayload(
     }
   }
 
-  if (
-    containsEphemeralProjectAssetReference(
-      input.content,
-      options.knownEphemeralUrls
-    )
-  ) {
+  if (containsLocalTransientUrl(input.content)) {
     return {
       ok: false,
       field: "content",
       code: "INVALID_REQUEST",
       message:
-        "본문에 만료되는 임시 이미지·파일 URL이 포함되어 있어 데이터 손실을 막기 위해 전체 저장을 중단합니다.",
+        "본문에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다. 이미지 삽입 버튼으로 파일을 업로드해주세요.",
     }
   }
 
@@ -1180,17 +1160,12 @@ export function validateProjectWritePayload(
       }
     }
 
-    if (
-      containsEphemeralProjectAssetReference(
-        rawTag,
-        options.knownEphemeralUrls
-      )
-    ) {
+    if (containsLocalTransientUrl(rawTag)) {
       return {
         ok: false,
         field: "tags",
         code: "INVALID_REQUEST",
-        message: "태그에 만료되는 임시 URL을 포함할 수 없습니다.",
+        message: "태그에 브라우저 임시 주소(blob/data)를 포함할 수 없습니다.",
       }
     }
 

@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -442,6 +443,9 @@ export function ProjectEditorForm({
   >([]);
   const thumbnailEditSeqRef = useRef(0);
   const [isUploading, setIsUploading] = useState(false);
+  const [pendingInlineImages, setPendingInlineImages] = useState<
+    Array<{ name: string; fileUrl: string }>
+  >([]);
   const [deletingFileIds, setDeletingFileIds] = useState<number[]>([]);
   const deletingFileIdSetRef = useRef<Set<number>>(new Set());
   const [savingAction, setSavingAction] = useState<SavingAction | null>(null);
@@ -455,6 +459,7 @@ export function ProjectEditorForm({
   const years = getProductionYears();
   const isSaving = savingAction !== null;
   const isDeletingAnyFile = deletingFileIds.length > 0;
+  const isInsertingInlineImage = pendingInlineImages.length > 0;
   const isFilesLoading = filesLoadState === "loading";
   const effectiveDescription = hasCustomDescription
     ? description
@@ -634,6 +639,32 @@ export function ProjectEditorForm({
 
     await loadProjectFileList(targetId);
   }
+
+  useLayoutEffect(() => {
+    if (
+      isUploading ||
+      isSaving ||
+      isFilesLoading ||
+      isDeletingAnyFile ||
+      pendingInlineImages.length === 0 ||
+      !richEditorRef.current
+    ) {
+      return;
+    }
+
+    // disabled=false가 contenteditable/textarea DOM에 반영된 commit 이후 본문 이미지를 삽입한다.
+    for (const item of pendingInlineImages) {
+      richEditorRef.current.insertImage(item.name, item.fileUrl);
+    }
+
+    setPendingInlineImages([]);
+  }, [
+    isDeletingAnyFile,
+    isFilesLoading,
+    isSaving,
+    isUploading,
+    pendingInlineImages,
+  ]);
 
   useEffect(() => {
     if (mode !== "edit" || !projectId) {
@@ -1040,6 +1071,12 @@ export function ProjectEditorForm({
           }
         } else {
           registerNonThumbnailEphemeralUrls([upload.fileUrl]);
+          if (sourceLabel === "inline") {
+            setPendingInlineImages((current) => [
+              ...current,
+              { name: file.name, fileUrl: upload.fileUrl },
+            ]);
+          }
         }
 
         uploadedCount += 1;
@@ -1050,9 +1087,7 @@ export function ProjectEditorForm({
           "대표 이미지 파일을 업로드하여 대표 이미지 주소에 반영했습니다. 조회 시 서버에서 30분마다 유효 주소로 갱신됩니다.",
         );
       } else if (sourceLabel === "inline") {
-        setNotice(
-          "이미지를 프로젝트 파일로 업로드했습니다. 본문 이미지 자동 갱신은 백엔드 수정 대기 중이므로 본문 Markdown에는 자동 삽입하지 않습니다.",
-        );
+        setNotice("이미지를 업로드하여 본문에 삽입했습니다.");
       } else {
         setNotice(`${uploadedCount}개 이미지 파일을 업로드했습니다.`);
       }
@@ -1257,6 +1292,7 @@ export function ProjectEditorForm({
       busyActionRef.current ||
       isSaving ||
       isUploading ||
+      isInsertingInlineImage ||
       deletingFileIdSetRef.current.size > 0
     ) {
       return;
@@ -1306,6 +1342,7 @@ export function ProjectEditorForm({
       busyActionRef.current ||
       isSaving ||
       isUploading ||
+      isInsertingInlineImage ||
       deletingFileIdSetRef.current.size > 0
     ) {
       return;
@@ -1570,10 +1607,10 @@ export function ProjectEditorForm({
                 {originIssue === "thumbnail-ephemeral"
                   ? "대표 이미지 주소에 브라우저 임시 주소(blob/data) 또는 본문·첨부용으로 업로드한 임시 파일 주소가 포함되어 있어 저장할 수 없습니다. 대표 이미지 파일 업로드를 사용하거나 유효한 이미지 주소를 지정해주세요."
                   : originIssue === "description-ephemeral"
-                    ? "프로젝트 요약 설명에 만료되는 임시 파일 URL이 포함되어 있어 데이터 손실 방지를 위해 전체 저장을 중단합니다."
+                    ? "프로젝트 요약 설명에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다."
                     : originIssue === "title-ephemeral" || originIssue === "tags-ephemeral"
-                      ? "제목 또는 태그에 만료되는 임시 파일 URL이 포함되어 있어 전체 저장을 중단합니다."
-                      : "본문에 만료되는 임시 이미지·파일 URL이 포함되어 있습니다. 본문 이미지 자동 갱신 계약이 확정되기 전에는 데이터 손실 방지를 위해 전체 저장을 중단합니다."}
+                      ? "제목 또는 태그에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다."
+                      : "본문에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다. 이미지 삽입 버튼으로 파일을 업로드해주세요."}
               </p>
             </div>
           ) : null}
@@ -2161,7 +2198,12 @@ export function ProjectEditorForm({
               {mode === "create" ? (
                 <button
                   type="button"
-                  disabled={isSaving || isUploading || isDeletingAnyFile}
+                  disabled={
+                    isSaving ||
+                    isUploading ||
+                    isInsertingInlineImage ||
+                    isDeletingAnyFile
+                  }
                   onClick={() => void handleDraftSave()}
                   className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-slate-200 px-4 text-base font-bold text-slate-800 transition hover:bg-slate-300 disabled:opacity-50"
                 >
@@ -2172,7 +2214,12 @@ export function ProjectEditorForm({
 
               <button
                 type="submit"
-                disabled={isSaving || isUploading || isDeletingAnyFile}
+                disabled={
+                  isSaving ||
+                  isUploading ||
+                  isInsertingInlineImage ||
+                  isDeletingAnyFile
+                }
                 className="inline-flex h-14 w-full items-center justify-center gap-2 rounded-lg bg-main-10 px-4 text-base font-bold text-white shadow-sm transition hover:bg-main-11 disabled:opacity-50"
               >
                 {mode === "edit" ? (

@@ -9,7 +9,7 @@ import type { ProjectFilePurpose, ProjectFileUpload } from "../model/types"
  * @param projectId 파일을 연결할 프로젝트 ID
  * @param file 업로드할 파일
  * @param purpose 업로드 목적 (기본값 `CONTENT_IMAGE`)
- * @returns 업로드된 숫자 파일 ID와 서명 URL(대표 이미지는 `thumbnail`에 바로 전송 가능, 조회 시 30분 갱신)
+ * @returns 업로드된 숫자 파일 ID와 서명 URL(대표 이미지·본문 Markdown 이미지에 그대로 사용 가능)
  */
 export async function requestProjectFileUpload(
   projectId: number,
