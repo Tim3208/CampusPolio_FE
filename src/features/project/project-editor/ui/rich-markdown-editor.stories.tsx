@@ -223,3 +223,52 @@ export const DuplicateLinesMixedLineEndingsDeleted: Story = {
   },
 };
 
+export const PresignedImageSpecialCharsPreserved: Story = {
+  args: {
+    initialMarkdown:
+      "설명 ![언더스코어](https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/my_file_name.png?X-Amz-Signature=sig_1_a)\n![괄호](<https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/결과)최종.png?X-Amz-Signature=sig2>) 끝",
+  },
+  /** 언더스코어 다중 포함 URL과 괄호 포함 꺾쇠 URL이 재편집 시 <em> 치환이나 구문 끊김 없이 보존되는지 검증한다. */
+  async play({ args, canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
+    const underscoreImg = within(editor).getByRole("img", { name: "언더스코어" });
+    const parenImg = within(editor).getByRole("img", { name: "괄호" });
+
+    await expect(underscoreImg).toHaveAttribute(
+      "src",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/my_file_name.png?X-Amz-Signature=sig_1_a",
+    );
+    await expect(parenImg).toHaveAttribute(
+      "src",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/결과)최종.png?X-Amz-Signature=sig2",
+    );
+
+    const endText = await within(editor).findByText(/끝/);
+    const range = document.createRange();
+    range.selectNodeContents(endText);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    await userEvent.keyboard("!");
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      "설명 ![언더스코어](https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/my_file_name.png?X-Amz-Signature=sig_1_a)\n![괄호](<https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/결과)최종.png?X-Amz-Signature=sig2>) 끝!",
+    );
+
+    const firstParagraph = await within(editor).findByText(/설명/);
+    const firstRange = document.createRange();
+    firstRange.selectNodeContents(firstParagraph);
+    firstRange.collapse(false);
+    selection?.removeAllRanges();
+    selection?.addRange(firstRange);
+
+    await userEvent.keyboard(" 확인");
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      "설명 ![언더스코어](https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/my_file_name.png?X-Amz-Signature=sig_1_a) 확인\n![괄호](<https://bucket.s3.ap-northeast-2.amazonaws.com/projects/42/결과)최종.png?X-Amz-Signature=sig2>) 끝!",
+    );
+  },
+};
+

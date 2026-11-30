@@ -59,7 +59,7 @@ const meta = {
   },
   parameters: {
     layout: "fullscreen", msw: { handlers: editorHandlers },
-    docs: { story: { inline: false, height: "800px" }, description: { component: "백엔드 1차·2차 변경 계약(다섯 필드 전체 저장·단일 publish, OWNER 확인, 목적별 이미지 업로드 ?purpose=..., 대표 이미지 4,096자·프리사인드 자동 반영/30분 갱신, 파일 목록 복원·서버 삭제, 본문 임시 URL 유입 차단)을 적용한 ProjectEditorForm 스토리입니다." } },
+    docs: { story: { inline: false, height: "800px" }, description: { component: "백엔드 확정 계약(다섯 필드 전체 저장·단일 publish, OWNER 확인, 목적별 이미지 업로드 ?purpose=..., 대표 이미지 4,096자·프리사인드 자동 반영, 본문 Markdown 프리사인드 이미지 자동 삽입, 파일 목록 복원·서버 삭제, 로컬 blob/data 임시 URL 차단)을 적용한 ProjectEditorForm 스토리입니다." } },
   },
   /** 스토리/Controls 전환마다 독립된 요청·지연 세션을 사용한다. */
   beforeEach(context) {
@@ -219,7 +219,7 @@ export const EditSave: Story = {
 
 export const UnrestorableOriginBlocked: Story = {
   args: { mode: "edit", scenario: "ephemeral-origin" },
-  /** 본문에 만료형 서명 URL이 남아 원본 저장값을 복원할 수 없는 기존 글은 전체 저장 요청 전에 멈추고 안내한다. */
+  /** 본문에 브라우저 로컬 임시 주소(blob/data)가 남아 저장할 수 없는 기존 글은 전체 저장 요청 전에 멈추고 안내한다. */
   async play({ canvasElement }) {
     if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
@@ -227,7 +227,7 @@ export const UnrestorableOriginBlocked: Story = {
     await expect(canvas.getByText(/임시 표시용 이미지 URL이 감지되어/)).toBeVisible();
     const requestCountBeforeSave = getEditorRequests().length;
     await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
-    await expect(canvas.getByRole("status")).toHaveTextContent(/본문에 만료되는 임시 이미지·파일 URL이 포함되어 있어/);
+    await expect(canvas.getByRole("status")).toHaveTextContent(/본문에 브라우저 임시 주소\(blob\/data\)가 포함되어 있어/);
     await expect(getEditorRequests()).toHaveLength(requestCountBeforeSave);
     await expect(getRouter().push).not.toHaveBeenCalled();
   },
@@ -235,7 +235,7 @@ export const UnrestorableOriginBlocked: Story = {
 
 export const EditPresignedThumbnailSaved: Story = {
   args: { mode: "edit", scenario: "presigned-thumbnail-origin" },
-  /** 조회 응답의 대표 이미지가 30분 프리사인드 URL이어도 경고 없이 기존 값을 보존하며 수정 저장(PATCH)에 성공한다. */
+  /** 조회 응답의 대표 이미지와 본문 이미지가 모두 S3 프리사인드 URL이어도 경고 없이 기존 값을 보존하며 수정 저장(PATCH)에 성공한다. */
   async play({ canvasElement }) {
     if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
@@ -249,7 +249,7 @@ export const EditPresignedThumbnailSaved: Story = {
     await expect(getEditorRequests().at(-1)?.body).toEqual({
       title: "프리사인드 썸네일 보존 수정",
       description: editorProject.description,
-      content: editorProject.content,
+      content: `기존 본문에도 S3 프리사인드 이미지가 포함되어 있습니다. ![기존 본문 이미지](${ephemeralSignedPreviewUrl})`,
       thumbnail: ephemeralSignedPreviewUrl,
       tags: editorProject.tags,
     });
@@ -712,39 +712,58 @@ export const DeleteNotFoundReloadPreservesInput: Story = {
 };
 
 export const InlineImageKnownLimitation: Story = {
-  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 본문 이미지 업로드(?purpose=CONTENT_IMAGE) 시 반환된 5분 임시 fileUrl이 편집 원문이나 저장 payload의 어느 필드에도 유입되지 않는지 검증한다." } } },
-  /** 본문 이미지 업로드 후 임시 fileUrl이 Markdown 본문과 PATCH 다섯 필드에 유입되지 않는지 검증한다. */
+  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 본문 이미지 업로드(?purpose=CONTENT_IMAGE) 완료 후 대괄호 포함 파일명이 안전한 alt 텍스트로 자동 삽입되고 PATCH에 포함되며, 해당 파일을 삭제하면 본문 DOM과 후속 PATCH에서도 자동 제거되는지 검증한다." } } },
+  /** 본문 이미지 업로드 자동 삽입, 대괄호 파일명 alt 정리, 삭제 시 본문 참조 정리까지 검증한다. */
   async play({ canvasElement }) {
     if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
     const editor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
     await userEvent.click(editor);
-    await userEvent.type(editor, "영구 본문 텍스트만 유지됩니다.");
+    await userEvent.type(editor, "프로젝트 설명입니다.");
     await userEvent.click(canvas.getByRole("button", { name: "이미지 삽입" }));
-    await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("본문첨부.png"));
-    await waitFor(() => expect(canvas.getByText("본문첨부.png")).toBeVisible());
-    await expect(within(editor).queryByRole("img")).not.toBeInTheDocument();
-    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "임시 URL 차단 확인");
+    await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("결과[최종].png"));
+    await waitFor(() => expect(canvas.getByText("결과[최종].png")).toBeVisible());
+    const expectedInlineUrl = `${ephemeralSignedPreviewUrl}&uploaded=900&name=${encodeURIComponent("결과[최종].png")}`;
+    await waitFor(() =>
+      expect(within(editor).getByRole("img", { name: "결과최종.png" })).toHaveAttribute(
+        "src",
+        expectedInlineUrl,
+      ),
+    );
+    await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "본문 프리사인드 이미지 저장");
     await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
     await expectSavedRequests([
       "POST /api/projects",
       `POST ${base}/files?purpose=CONTENT_IMAGE`,
       `PATCH ${base}`,
     ]);
-    await expect(getEditorRequests().at(-1)?.body).toEqual({
-      title: "임시 URL 차단 확인",
-      description: "영구 본문 텍스트만 유지됩니다.",
-      content: "영구 본문 텍스트만 유지됩니다.",
+    const savedBody = getEditorRequests().at(-1)?.body as Record<string, unknown>;
+    await expect(savedBody).toMatchObject({
+      title: "본문 프리사인드 이미지 저장",
+      description: "프로젝트 설명입니다.",
       thumbnail: "",
       tags: [],
     });
+    await expect(String(savedBody.content)).toContain(`![결과최종.png](${expectedInlineUrl})`);
+
+    // 삽입된 이미지를 파일 목록에서 삭제하면 본문 에디터와 후속 PATCH에서도 참조가 제거된다.
+    await userEvent.click(canvas.getByRole("button", { name: "결과[최종].png (#900) 제거" }));
+    await waitFor(() => expect(canvas.queryByText("결과[최종].png")).not.toBeInTheDocument());
+    await waitFor(() => expect(within(editor).queryByRole("img")).not.toBeInTheDocument());
+    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
+    await waitFor(() =>
+      expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(2),
+    );
+    const bodyAfterDelete = getEditorRequests().at(-1)?.body as Record<string, unknown>;
+    await expect(String(bodyAfterDelete.content)).not.toContain(expectedInlineUrl);
+    await expect(String(bodyAfterDelete.content)).toContain("프로젝트 설명입니다.");
   },
 };
 
 export const UploadPendingKnownLimitation: Story = {
   args: { scenario: "upload-pending" },
-  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 업로드 대기 중 편집·저장 비활성과 응답 완료 뒤 파일 목록 반영·후속 편집 및 임시 URL 미유입을 검증한다." } } },
-  /** 지연 업로드 중 컨트롤 비활성화와 완료 후 후속 본문 편집·PATCH 저장을 확인한다. */
+  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 업로드 대기 중 편집·저장 비활성과 응답 완료 뒤 본문 이미지 자동 삽입·후속 편집·PATCH 저장을 검증한다." } } },
+  /** 지연 업로드 중 컨트롤 비활성화와 완료 후 본문 이미지 자동 삽입·후속 편집·PATCH 저장을 확인한다. */
   async play({ canvasElement }) {
     if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
@@ -761,6 +780,8 @@ export const UploadPendingKnownLimitation: Story = {
     }
     await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
     await waitFor(() => expect(canvas.getByText("대기.png")).toBeVisible());
+    const expectedInlineUrl = `${ephemeralSignedPreviewUrl}&uploaded=900&name=${encodeURIComponent("대기.png")}`;
+    await waitFor(() => expect(within(editor).getByRole("img", { name: "대기.png" })).toHaveAttribute("src", expectedInlineUrl));
     await expect(editor).toHaveAttribute("contenteditable", "true");
     await userEvent.click(editor);
     await userEvent.type(editor, " 후속 편집");
@@ -771,13 +792,15 @@ export const UploadPendingKnownLimitation: Story = {
       `POST ${base}/files?purpose=CONTENT_IMAGE`,
       `PATCH ${base}`,
     ]);
-    await expect(getEditorRequests().at(-1)?.body).toEqual({
+    const savedBody = getEditorRequests().at(-1)?.body as Record<string, unknown>;
+    await expect(savedBody).toMatchObject({
       title: "지연 업로드 저장",
       description: "기존 본문 후속 편집",
-      content: "기존 본문 후속 편집",
       thumbnail: "",
       tags: [],
     });
+    await expect(String(savedBody.content)).toContain(`![대기.png](${expectedInlineUrl})`);
+    await expect(String(savedBody.content)).toContain("후속 편집");
   },
 };
 
@@ -875,26 +898,18 @@ export const EditFilesUnverifiedSaveDeferredUntilReload: Story = {
     await expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(0);
     await userEvent.click(within(deferDialog).getByRole("button", { name: "확인" }));
 
-    // 재조회 성공 후에는 패턴이 없던 임시 파일 URL도 등록되어 정리 전 저장을 차단하고, 정리 후 정상 PATCH를 보낸다.
+    // 재조회 성공 후 파일 목록이 복구되면 기존 입력을 유지한 채 정상 PATCH 저장이 진행된다.
     await userEvent.click(canvas.getByRole("button", { name: "파일 목록 다시 불러오기" }));
-    await waitFor(() => expect(canvas.getByText("내부임시.png")).toBeVisible());
+    await waitFor(() => expect(canvas.getByText("본문이미지.png")).toBeVisible());
 
     await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
-    await expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(0);
-    await expect(canvas.getByRole("status")).toHaveTextContent("임시 이미지·파일 URL");
-
-    await userEvent.click(canvas.getByRole("button", { name: "Markdown 원문 편집" }));
-    const rawEditor = canvas.getByRole("textbox", { name: "프로젝트 본문" });
-    await userEvent.clear(rawEditor);
-    await userEvent.type(rawEditor, "임시 주소를 제거한 영구 본문입니다.");
-    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
-
     await waitFor(() =>
       expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(1),
     );
     await expect(getEditorRequests().at(-1)?.body).toMatchObject({
       title: "파일 목록 확인 전 입력 보존 제목",
-      content: "임시 주소를 제거한 영구 본문입니다.",
+      content:
+        "기존 본문 ![본문 이미지](https://campuspolio-storage-2026.s3.ap-northeast-2.amazonaws.com/projects/42/content-909.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=sig909)",
     });
   },
 };

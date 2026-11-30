@@ -41,11 +41,12 @@ export const editorProject = {
 
 export const unrestorableEditorProject = {
   ...editorProject,
-  content: `기존 본문에 만료되는 서명 이미지가 포함된 상태입니다. ![임시 본문 이미지](${ephemeralSignedPreviewUrl})`,
+  content: "기존 본문에 브라우저 로컬 임시 이미지가 포함된 상태입니다. ![로컬 임시 이미지](blob:https://campuspolio.example/local-temp)",
 } satisfies ProjectDetail;
 
 export const presignedThumbnailEditorProject = {
   ...editorProject,
+  content: `기존 본문에도 S3 프리사인드 이미지가 포함되어 있습니다. ![기존 본문 이미지](${ephemeralSignedPreviewUrl})`,
   thumbnailUrl: ephemeralSignedPreviewUrl,
 } satisfies ProjectDetail;
 

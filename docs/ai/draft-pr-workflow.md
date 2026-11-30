@@ -14,7 +14,9 @@
 1. **브랜치 작업 및 검증:** feature 브랜치에서 작업하고 변경 범위에 맞는 검증(`npx tsc --noEmit --incremental false`, `npm run lint`, `npm run test:analytics`, `npm run test:storybook`, `npm run test:visual`, `npm run build` 등)을 실행한다.
 2. **메타·위험 경로 집계:** `npm run pr:meta`로 권장 PR 티어, 변경 규모, 위험 경로 접촉 여부, 테스트·스토리 변화를 수집한다.
 3. **변경 유형별 증빙 준비:** 아래 3절 기준에 따라 필요한 스크린샷·로그·스니펫을 준비한다. UI 증빙은 `npm run pr:capture`로 촬영하고 `npm run pr:evidence:upload`로 `pr-evidence` 브랜치에 올린다.
-4. **Draft PR 생성 및 본문 작성 (Gemini 4 Neon 전담):**
+4. **Draft PR 생성 및 본문 작성 (Gemini 4 Neon 전담 · 2층 구조):**
+   - **2층 구조 원칙:** PR 최상단에는 코드·파일명·영문 약어를 배제한 **`0. 한눈에 보기 (검수자 요약)`**(머지 판단 신호·달라진 점·이번에 내린 선택·아직 못 확인한 것)과 **`시각·동작 증빙`**을 항상 펼쳐 두고, 개발자·AI 참고용 `1-6절 기술 상세`는 `<details>` 태그로 접어 둔다.
+   - **채팅 최종 보고 연계:** 에이전트가 작업 완료 후 채팅창에 결과를 보고할 때도 최상단에 일상어 `한눈에 보기`(3-4줄)를 먼저 제시하고, 파일 링크·검증 명령·감사 상세는 아래 구분선 이후로 내린다.
    - **경로 A (Antigravity Gemini 4 Neon 세션):** [PR 템플릿](../../.github/pull_request_template.md)과 `npm run pr:meta` 결과를 바탕으로 음슴체/명사형 간결체(`~함.`/`~됨.`)로 직접 Draft PR 본문을 작성해 `gh pr create --draft`로 올린다.
    - **경로 B (Antigravity 사용량 부족 또는 Claude Code·Codex 등 타 앱 작업):**
      ```sh

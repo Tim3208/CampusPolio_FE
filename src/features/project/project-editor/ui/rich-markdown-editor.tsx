@@ -31,8 +31,31 @@ type RichMarkdownEditorProps = {
 };
 
 export type RichMarkdownEditorHandle = {
-  insertImage: (fileName: string, fileUrl: string) => void;
+  insertImage: (fileName: string, fileUrl: string) => boolean;
 };
+
+/**
+ * Markdown 이미지 대체 텍스트(`![alt](url)`) 구문을 깨뜨리는 대괄호·줄바꿈을 안전하게 정리한다.
+ * @param value 원본 파일명 또는 대체 텍스트
+ * @returns Markdown 구문에 안전한 대체 텍스트
+ */
+function sanitizeMarkdownImageAlt(value: string) {
+  return value.replace(/[\r\n]+/g, " ").replace(/[\[\]]/g, "").trim();
+}
+
+/**
+ * Markdown 링크·이미지 목적지 URL에 괄호나 공백이 포함돼 있어도 구문이 끊기지 않도록 직렬화한다.
+ * @param url 원본 URL 문자열
+ * @returns Markdown 목적지 표현(`url` 또는 `<url>`)
+ */
+function formatMarkdownUrlDestination(url: string) {
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  return /[()\s<>]/.test(trimmed) ? `<${trimmed}>` : trimmed;
+}
 
 /**
  * HTML 텍스트 및 속성 값에 안전하게 삽입되도록 특수문자를 이스케이프한다.
@@ -62,19 +85,43 @@ function normalizeEditableSpaces(text: string, preserveOriginalNbsp = false) {
 }
 
 /**
- * Markdown 인라인 문법을 contenteditable용 HTML로 변환하되 선행·후행 공백을 그대로 유지한다.
+ * Markdown 인라인 문법을 contenteditable용 HTML로 변환하되 선행·후행 공백과 URL 내부 기호(`_`, `*`, `)`)를 그대로 유지한다.
  * @param markdown Markdown 인라인 문자열
  * @returns 렌더링 가능한 HTML 문자열
  */
 function renderInlineMarkdown(markdown: string) {
-  return escapeHtml(markdown)
+  const preservedTags: string[] = [];
+
+  /** 치환된 HTML 태그를 플레이스홀더로 보호해 이후 강조(`**`, `_`) 치환이 속성을 손상시키지 않게 한다. */
+  const stashTag = (tagHtml: string) => {
+    const index = preservedTags.push(tagHtml) - 1;
+    return `\u0000MDTAG${index}\u0000`;
+  };
+
+  const withTagsStashed = escapeHtml(markdown)
     .replace(
-      /!\[([^\]]*)]\(([^)]+)\)/g,
-      '<img alt="$1" src="$2" class="my-3 max-h-80 max-w-full rounded border border-slate-200 object-contain" />',
+      /!\[([^\]]*)]\((?:&lt;((?:(?!&gt;).)+)&gt;|([^)\s]+))\)/g,
+      (_full, alt: string, angleSrc: string | undefined, plainSrc: string | undefined) => {
+        const src = angleSrc ?? plainSrc ?? "";
+        return stashTag(
+          `<img alt="${alt}" src="${src}" class="my-3 max-h-80 max-w-full rounded border border-slate-200 object-contain" />`,
+        );
+      },
     )
-    .replace(/\[([^\]]+)]\(([^)]+)\)/g, '<a href="$2">$1</a>')
+    .replace(
+      /\[([^\]]+)]\((?:&lt;((?:(?!&gt;).)+)&gt;|([^)\s]+))\)/g,
+      (_full, label: string, angleHref: string | undefined, plainHref: string | undefined) => {
+        const href = angleHref ?? plainHref ?? "";
+        return stashTag(`<a href="${href}">${label}</a>`);
+      },
+    );
+
+  return withTagsStashed
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/_([^_]+)_/g, "<em>$1</em>");
+    .replace(/_([^_]+)_/g, "<em>$1</em>")
+    .replace(/\u0000MDTAG(\d+)\u0000/g, (_full, indexText: string) => {
+      return preservedTags[Number(indexText)] ?? "";
+    });
 }
 
 type SerializedLineEntry = {
@@ -178,7 +225,11 @@ function inlineNodeToMarkdown(
   }
 
   if (tagName === "img") {
-    return `![${node.getAttribute("alt") ?? ""}](${node.getAttribute("src") ?? ""})`;
+    const safeAlt = sanitizeMarkdownImageAlt(node.getAttribute("alt") ?? "");
+    const formattedSrc = formatMarkdownUrlDestination(
+      node.getAttribute("src") ?? "",
+    );
+    return `![${safeAlt}](${formattedSrc})`;
   }
 
   const childMarkdown = Array.from(node.childNodes)
@@ -194,7 +245,10 @@ function inlineNodeToMarkdown(
   }
 
   if (tagName === "a") {
-    return `[${childMarkdown}](${node.getAttribute("href") ?? ""})`;
+    const formattedHref = formatMarkdownUrlDestination(
+      node.getAttribute("href") ?? "",
+    );
+    return `[${childMarkdown}](${formattedHref})`;
   }
 
   return childMarkdown;
@@ -623,20 +677,23 @@ export const RichMarkdownEditor = forwardRef<
    * 외부에서 업로드한 이미지 URL을 현재 커서 위치에 삽입한다.
    * @param fileName 이미지 파일 이름
    * @param fileUrl 이미지 URL
+   * @returns 실제 편집기 본문에 이미지가 삽입되었으면 true
    */
-  function insertImage(fileName: string, fileUrl: string) {
-    if (disabled) {
-      return;
+  function insertImage(fileName: string, fileUrl: string): boolean {
+    if (disabled || !fileUrl.trim()) {
+      return false;
     }
+
+    const safeAlt = sanitizeMarkdownImageAlt(fileName) || "프로젝트 이미지";
 
     if (isRawMode) {
       const textarea = rawTextareaRef.current;
-      const snippet = `![${fileName}](${fileUrl})`;
+      const snippet = `![${safeAlt}](${formatMarkdownUrlDestination(fileUrl)})`;
 
       if (!textarea) {
         const appended = value ? `${value}\n${snippet}` : snippet;
         onChange(appended);
-        return;
+        return true;
       }
 
       const domValue = textarea.value;
@@ -650,11 +707,11 @@ export const RichMarkdownEditor = forwardRef<
           start + snippet.length,
         ),
       );
-      return;
+      return true;
     }
 
     const editor = editorRef.current;
-    if (!editor?.isContentEditable) return;
+    if (!editor?.isContentEditable) return false;
     editor.focus();
     const savedRange = lastSelectionRef.current;
     const range =
@@ -674,8 +731,12 @@ export const RichMarkdownEditor = forwardRef<
       (candidate) => !existingImages.has(candidate),
     );
 
-    image?.setAttribute("alt", fileName);
-    image?.classList.add(
+    if (!image) {
+      return false;
+    }
+
+    image.setAttribute("alt", safeAlt);
+    image.classList.add(
       "my-3",
       "max-h-80",
       "max-w-full",
@@ -685,6 +746,7 @@ export const RichMarkdownEditor = forwardRef<
       "object-contain",
     );
     commitEditorChange();
+    return true;
   }
 
   useImperativeHandle(ref, () => ({ insertImage }));

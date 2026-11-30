@@ -203,15 +203,17 @@ npm run build
 ### 미실행 항목과 사유 (실서버 통합 분리)
 
 - **5절 ‘실서버 통합’(1-4번 순서, `V-05`):** 미실행. 실제 테스트 백엔드(`NEXT_PUBLIC_USE_MOCK_API=false`)와 역할별 계정(비로그인, 타인, MEMBER, 미인증·인증 OWNER) 및 폐기 가능 테스트 프로젝트 준비가 필요하므로 로컬 Mock·Storybook 통과를 실서버 통과로 대체하지 않고 별도 통합 단계로 남긴다.
-- **6절 보류 목록:** 본문 이미지(`content`) 30분 만료 갱신(백엔드 수정 진행 중)·CDN/S3 직접 업로드, 상세 `status / isPublic / myRole` 기반 기존 DRAFT 발행 복원, 내 프로젝트 페이징·팀원/공개 전환/프로젝트 삭제 등은 후속 백엔드 계약 확정 전까지 보류 상태를 유지한다.
+- **6절 보류 목록:** CDN 도입·S3 직접 업로드, 상세 `status / isPublic / myRole` 기반 기존 DRAFT 발행 복원, 내 프로젝트 페이징·팀원/공개 전환/프로젝트 삭제 등은 후속 백엔드 계약 확정 전까지 보류 상태를 유지한다.
 
-## 8. 2026-11-30 백엔드 2차 회신 반영 (대표 이미지 4,096자·프리사인드 자동 반영)
+## 8. 2026-11-30 백엔드 2·3차 회신 반영 (대표 이미지 4,096자 + 본문 Markdown 프리사인드 이미지 자동 삽입)
 
-- **확정된 백엔드 계약:**
-  - `POST /api/projects/{id}/files?purpose=THUMBNAIL` 응답의 프리사인드 `fileUrl`을 `PATCH`/`publish`의 `thumbnail` 필드에 그대로 전송한다.
-  - 서버 DB는 내부 S3 기준으로 저장하고 조회(`GET`) 시 30분마다 새 프리사인드 URL로 자동 갱신하며, `thumbnail` 길이 상한은 `500`자에서 **`4,096`자**로 확장되었다.
-  - 본문 이미지(`content`)는 30분 만료 갱신 로직이 아직 백엔드에서 수정 중이므로, 완료 회신 전까지 본문 프리사인드 URL 자동 삽입 및 저장 차단을 유지한다.
+- **확정된 백엔드 계약 (2차·3차 회신):**
+  - DB 내부에서는 S3 객체 기준으로 저장하고, 코드상 presigned URL을 전달받으며 `thumbnail` 길이 상한은 `500`자에서 **`4,096`자**로 확장되었다.
+  - 대표 이미지(`thumbnail`): `POST /api/projects/{id}/files?purpose=THUMBNAIL` 응답의 S3 presigned `fileUrl`을 `thumbnail` 필드에 그대로 전송하며, 조회(`GET`) 시 서버가 30분마다 유효 주소로 갱신한다.
+  - 본문 이미지(`content`): 2차 회신에서 본문 이미지 갱신 로직 보완에 착수한 뒤, 3차 회신에서 DB 내부 S3 저장 + 코드상 presigned 전달 구조 검토 완료를 회신받았다. `POST /api/projects/{id}/files?purpose=CONTENT_IMAGE` 응답의 S3 presigned `fileUrl`을 `![프로젝트 이미지](https://bucket.s3.ap-northeast-2.amazonaws.com/projects/123/image.png?X-Amz-Signature=...)` 형태로 `content` Markdown에 그대로 넣어 저장·발행한다.
+  - 실서버 환경에서 만료 시점 이후 `GET /api/projects/{id}` 재조회 시 본문·대표 이미지 presigned URL이 갱신되어 정상 표시되는지는 **5절 ‘실서버 통합(`V-05`)’**에서 별도 확인한다.
 - **FE 반영 범위:**
-  - `write-contract.ts`: `MAX_PROJECT_THUMBNAIL_LENGTH = 4096`, `thumbnail` 필드의 프리사인드 URL 허용(`blob:`/`data:` 로컬 임시 스킴만 차단), `content`·`description`·`title`·`tags`의 임시 서명 URL 차단 유지.
-  - `project-editor-form.tsx`: `THUMBNAIL` 업로드 성공 시 `thumbnail` 입력값에 `upload.fileUrl` 자동 반영(업로드만으로 바로 공개 등록 가능), 해당 업로드 파일 삭제 시 일치하는 `thumbnail` 값 정리, 안내 문구에서 내부 enum(`THUMBNAIL`) 및 구 5분 문구 제거.
-  - `editor-error.ts`·`phase1-api-contract.test.mts`·`project-editor-form.stories.tsx`: 4,096자 경계, 업로드 썸네일 즉시 발행(`ThumbnailUploadPublish`), 기존 프리사인드 썸네일 재저장(`EditPresignedThumbnailSaved`), 본문 임시 URL 차단(`UnrestorableOriginBlocked`) 반영.
+  - `write-contract.ts`: `MAX_PROJECT_THUMBNAIL_LENGTH = 4096`, 대표 이미지·본문 Markdown 모두 S3 프리사인드 URL 저장·발행 허용. 미사용 `knownEphemeralUrls` 쓰기 옵션을 정리하고, 브라우저 로컬 임시 스킴(`blob:`, `data:`), `CONTENT_IMAGE` 업로드 URL의 `thumbnail` 오기입, **이번 세션에서 삭제된 프로젝트 파일 URL(`deletedAssetUrls`)의 `content`·`thumbnail` 재유입**을 차단한다. `removeProjectAssetReferencesFromMarkdown`과 `isSameProjectStorageAssetUrl`로 파일 삭제 시 서명 차이와 무관하게 본문 Markdown/HTML 이미지 참조와 대표 이미지를 함께 정리한다.
+  - `rich-markdown-editor.tsx`: `sanitizeMarkdownImageAlt`로 대괄호(`[`, `]`)·개행 포함 파일명이 Markdown 이미지 구문을 깨뜨리지 않도록 정리하고, `insertImage`가 실제 DOM 삽입 성공 여부(`boolean`)를 반환하도록 보강한다.
+  - `project-editor-form.tsx`: `THUMBNAIL` 업로드 시 `thumbnail` 입력값 자동 반영, 툴바 `이미지 삽입`(`CONTENT_IMAGE`) 업로드 완료 후 `useLayoutEffect`로 편집 가능 상태 반영 직후 `richEditorRef.current.insertImage(name, fileUrl)`의 반환값을 확인해 성공·실패 안내를 구분한다(삽입 대기·파일 삭제 중 저장·발행 레이스 차단 및 삭제 시 본문·대표 이미지 참조 자동 제거 포함).
+  - `editor-error.ts`·`phase1-api-contract.test.mts`·`project-editor-form.stories.tsx`: 4,096자 경계, 업로드 썸네일 즉시 발행(`ThumbnailUploadPublish`), 본문 프리사인드 이미지 대괄호 파일명 자동 삽입 및 삭제 시 본문 자동 제거(`InlineImageKnownLimitation`), 지연 업로드 완료 후 삽입(`UploadPendingKnownLimitation`), 기존 프리사인드 썸네일·본문 재저장(`EditPresignedThumbnailSaved`), 파일 목록 재조회 후 S3 프리사인드 본문 저장(`EditFilesUnverifiedSaveDeferredUntilReload`), 로컬 `blob:` 차단(`UnrestorableOriginBlocked`), 삭제 파일 URL 재유입 차단 단위 테스트 반영.

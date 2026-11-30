@@ -99,7 +99,8 @@ const handleProjectClick = (href: string) => {
 ## 8. Git과 Draft PR 운영 (`Tim3208` 전용)
 
 - **적용 범위와 흐름:** GitHub `Tim3208` 본인 작업에만 적용한다. 다른 팀원은 기존 작업 방식과 자유 형식 PR을 따른다. `Tim3208` 작업은 `main` 직접 push 대신 feature 브랜치에서 `main` 대상 Draft PR을 열고, CI·증빙·독립 Diff 감사를 거친 뒤 사용자가 `Ready for review` 전환 및 병합한다. `main` 직접 push와 병합은 사용자 요청 시에만 수행한다.
-- **PR 본문 작성 (Gemini 4 Neon 전담):** 본문은 [PR 템플릿](.github/pull_request_template.md)과 `npm run pr:meta` 결과를 바탕으로 현 세션이 Gemini 4 Neon이면 음슴체/명사형 간결체(`~함.`/`~됨.`)로 직접 작성한다. Antigravity Neon 사용이 어렵거나 타 앱(Claude Code·Codex 등)에서 작업한 경우 `npm run pr:draft-prompt -- --copy`로 전달 문구를 생성하고 Gemini 앱(Neon) 답변을 `npm run pr:apply-body -- --from-clipboard`로 반영한다.
+- **PR 본문 작성 (Gemini 4 Neon 전담 · 2층 구조):** 본문은 [PR 템플릿](.github/pull_request_template.md)과 `npm run pr:meta` 결과를 바탕으로 현 세션이 Gemini 4 Neon이면 음슴체/명사형 간결체(`~함.`/`~됨.`)로 직접 작성한다. 본문 최상단에는 코드·파일명·전문용어 없는 **`0. 한눈에 보기 (검수자 요약)`**(머지 판단 신호·달라진 점·동의 필요한 선택·아직 못 확인한 것)과 `시각·동작 증빙`을 펼쳐 두고, 개발자·AI 참고용 `1-6절 기술 상세`는 `<details>`로 접는다. Antigravity Neon 사용이 어렵거나 타 앱(Claude Code·Codex 등)에서 작업한 경우 `npm run pr:draft-prompt -- --copy`로 전달 문구를 생성하고 Gemini 앱(Neon) 답변을 `npm run pr:apply-body -- --from-clipboard`로 반영한다.
+- **채팅 최종 보고 (비기술 요약 우선):** 작업 완료 후 사용자에게 채팅으로 결과를 보고할 때도 맨 위에 **한눈에 보기(일상어 3-4줄: 달라진 점 / 내가 확인·결정할 사항 / 아직 못 확인한 것)**를 먼저 적고, 수정 파일 링크·검증 명령·감사 상세 등 기술 내역은 그 아래 구분선 이후에 배치한다.
 - **차등 증빙과 Public 저장소 보안:** 변경 유형(경량 / 로직·API·설정 / UI)에 맞는 증빙을 첨부하고, UI 스크린샷·영상은 `npm run pr:capture`와 `npm run pr:evidence:upload`로 `pr-evidence` orphan 브랜치에 올린다(종료 PR 14일/최근 30개 상한 자동 정리). 이 저장소는 공개(Public) 저장소이므로 Mock/Storybook 화면을 기본으로 촬영하며 `.env.local` 값, OAuth 토큰, 세션 쿠키, 실제 학생 이메일·개인정보는 본문·증빙에 절대 포함하지 않는다.
 - **독립 Diff 감사:** `npm run pr:meta`가 위험 경로 접촉을 표시하면 `npm run pr:audit`으로 별도 읽기 전용 세션 감사를 실행해 PR 코멘트에 남긴다. 상세 절차와 위험 경로 기준은 [Draft PR 작업 안내](docs/ai/draft-pr-workflow.md)와 [PR 증빙 도구 안내](scripts/pr-evidence/README.md)를 따른다.
 

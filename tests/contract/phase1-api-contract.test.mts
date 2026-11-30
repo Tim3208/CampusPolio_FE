@@ -121,12 +121,15 @@ const {
   getServerAccessTokenHeaders,
 } = await import("../../src/shared/api/index.ts");
 const {
+  findUnrestorableProjectOriginIssue,
   isProjectOwner,
   MAX_PROJECT_FILE_SIZE_BYTES,
   MAX_PROJECT_SEARCH_PAGE,
   publishProject,
+  removeProjectAssetReferencesFromMarkdown,
   searchProjects,
   updateProject,
+  containsEphemeralProjectAssetReference,
   isSameProjectStorageAssetUrl,
   validateProjectUploadImageFile,
   validateProjectWritePayload,
@@ -467,14 +470,12 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
   for (const allowedThumbnail of [signedUrl, longPresignedThumbnailUrl]) {
     const thumbUpdate = validateProjectWritePayload(
       { ...validBase, thumbnail: allowedThumbnail },
-      "update",
-      { knownEphemeralUrls: knownSet }
+      "update"
     );
     assert.equal(thumbUpdate.ok, true);
     const thumbPublish = validateProjectWritePayload(
       { ...validBase, thumbnail: allowedThumbnail },
-      "publish",
-      { knownEphemeralUrls: knownSet }
+      "publish"
     );
     assert.equal(thumbPublish.ok, true);
     if (thumbPublish.ok) {
@@ -490,7 +491,7 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     validateProjectWritePayload(
       { ...validBase, thumbnail: contentOnlyUploadUrl },
       "update",
-      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+      { knownNonThumbnailEphemeralUrls: nonThumbSet }
     ).ok,
     false
   );
@@ -498,7 +499,7 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     validateProjectWritePayload(
       { ...validBase, thumbnail: contentOnlyUploadUrl },
       "publish",
-      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+      { knownNonThumbnailEphemeralUrls: nonThumbSet }
     ).ok,
     false
   );
@@ -526,53 +527,156 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     false
   );
 
+  // 파일 삭제 시 본문 Markdown(인라인·꺾쇠·참조형)과 HTML `<img src>`에서 동일 스토리지 객체 참조만 제거하고
+  // 펜스 코드 블록·인라인 코드 예시, `data-src`, 다른 내용·미삭제 이미지는 원문 그대로 보존한다.
+  const keptS3ImageUrl =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/keep.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=keepSig";
+  const deletedS3ImageSigA =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete_me_file.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigOld";
+  const deletedS3ImageSigB =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete_me_file.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigNew";
+  const fencedCodeExample = `\`\`\`md\n![코드예시](${deletedS3ImageSigA})\n\`\`\``;
+  const inlineCodeExample = `인라인 예시 \`![코드](${deletedS3ImageSigA})\` 유지`;
+  const dataSrcOtherImg = `<img data-src="${deletedS3ImageSigA}" src="${keptS3ImageUrl}" alt="다른 이미지" />`;
+  const markdownBeforeDelete = [
+    "# 프로젝트 소개",
+    "",
+    `![삭제 대상](${deletedS3ImageSigA})`,
+    `![꺾쇠 삭제](<${deletedS3ImageSigA}>)`,
+    "![참조 삭제][del-ref]",
+    "",
+    `![유지 대상](${keptS3ImageUrl})`,
+    "",
+    `<img src="${deletedS3ImageSigA}" alt="HTML 삭제 대상" />`,
+    dataSrcOtherImg,
+    inlineCodeExample,
+    fencedCodeExample,
+    "",
+    `[del-ref]: ${deletedS3ImageSigA}`,
+    "마무리 설명입니다.",
+  ].join("\n");
+  const cleanedAfterDelete = removeProjectAssetReferencesFromMarkdown(
+    markdownBeforeDelete,
+    deletedS3ImageSigB
+  );
+  assert.equal(cleanedAfterDelete.includes("![삭제 대상]"), false);
+  assert.equal(cleanedAfterDelete.includes("![꺾쇠 삭제]"), false);
+  assert.equal(cleanedAfterDelete.includes("![참조 삭제][del-ref]"), false);
+  assert.equal(cleanedAfterDelete.includes("[del-ref]:"), false);
+  assert.equal(cleanedAfterDelete.includes("HTML 삭제 대상"), false);
+  assert.equal(cleanedAfterDelete.includes(`![유지 대상](${keptS3ImageUrl})`), true);
+  assert.equal(cleanedAfterDelete.includes(dataSrcOtherImg), true);
+  assert.equal(cleanedAfterDelete.includes(inlineCodeExample), true);
+  assert.equal(cleanedAfterDelete.includes(fencedCodeExample), true);
+  assert.equal(cleanedAfterDelete.includes("마무리 설명입니다."), true);
+
+  // 이미 삭제된 파일 URL을 본문이나 대표 이미지에 수동 재유입하면 경고 감지와 저장·발행 차단이 모두 동작한다.
+  const deletedSet = new Set([deletedS3ImageSigB]);
+  assert.equal(
+    findUnrestorableProjectOriginIssue({
+      ...validBase,
+      content: `본문에 재유입 ![삭제됨](${deletedS3ImageSigA})`,
+      deletedAssetUrls: deletedSet,
+    }),
+    "content-deleted-asset"
+  );
+  assert.equal(
+    findUnrestorableProjectOriginIssue({
+      ...validBase,
+      thumbnail: deletedS3ImageSigA,
+      deletedAssetUrls: deletedSet,
+    }),
+    "thumbnail-deleted-asset"
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, content: `본문에 재유입 ![삭제됨](${deletedS3ImageSigA}) 충분히 긴 본문입니다.` },
+      "update",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, content: `본문에 재유입 ![삭제됨](${deletedS3ImageSigA}) 충분히 긴 본문입니다.` },
+      "publish",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: deletedS3ImageSigA },
+      "update",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: deletedS3ImageSigA },
+      "publish",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+
+  // 본문(`content`) Markdown에 백엔드가 반환한 S3 프리사인드 이미지 URL을 그대로 넣어 저장·발행할 수 있다.
+  const presignedMarkdownContent = [
+    "# 프로젝트 소개",
+    "",
+    "프로젝트 설명입니다.",
+    "",
+    `![프로젝트 이미지](${signedUrl})`,
+  ].join("\n");
+  const contentPresignedUpdate = validateProjectWritePayload(
+    { ...validBase, content: presignedMarkdownContent },
+    "update"
+  );
+  assert.equal(contentPresignedUpdate.ok, true);
+  const contentPresignedPublish = validateProjectWritePayload(
+    { ...validBase, content: presignedMarkdownContent },
+    "publish"
+  );
+  assert.equal(contentPresignedPublish.ok, true);
+  if (contentPresignedPublish.ok) {
+    assert.equal(contentPresignedPublish.payload.content, presignedMarkdownContent);
+  }
+
+  // 서버가 저장·재조회할 수 없는 브라우저 로컬 임시 스킴(`blob:`, `data:`)은 다섯 필드 전체에서 차단된다.
   for (const badPayload of [
     { ...validBase, thumbnail: "blob:https://campuspolio.example/abc-123" },
     { ...validBase, thumbnail: "data:image/png;base64,iVBORw0KGgo=" },
-    { ...validBase, content: `본문 평문 주소 ${signedUrl} 포함` },
-    { ...validBase, content: `괄호 쿼리 평문 ${parenDispositionSignedUrl} 포함` },
-    { ...validBase, content: `중첩 URL 쿼리 평문 ${nestedRedirectComboUrl} 포함` },
-    { ...validBase, content: `[괄호 링크](${parenDispositionSignedUrl}) 포함` },
-    { ...validBase, content: `[중첩 링크](${nestedRedirectComboUrl}) 포함` },
-    { ...validBase, content: `[세미콜론 쿼리 링크](${semiHttpsComboUrl}) 포함` },
-    { ...validBase, content: `세미콜론 쿼리 평문 ${semiHttpsComboUrl} 포함` },
-    { ...validBase, content: `![느낌표 등록 주소](${knownBangUrl}) 포함` },
-    { ...validBase, content: `느낌표 등록 평문 ${knownBangUrl} 포함` },
-    { ...validBase, content: `괄호 감싼 느낌표 등록 (${knownBangUrl}). 포함` },
-    { ...validBase, content: `[첨부 열기](${signedUrl}) 일반 링크 포함` },
-    { ...validBase, content: `[엔티티 링크](${ampEncodedSignedUrl}) 포함` },
-    { ...validBase, content: `[숫자 엔티티](${numEncodedSignedUrl}) 포함` },
-    { ...validBase, content: `[16진 엔티티](${hexEncodedSignedUrl}) 포함` },
-    { ...validBase, content: `[알려진 엔티티](${ampEncodedKnownOnlyUrl}) 포함` },
-    { ...validBase, content: `![참조][ref1]\n\n[ref1]: ${ampEncodedSignedUrl}` },
-    { ...validBase, content: `알려진 임시 주소 ${knownOnlyUrl} 평문 포함` },
-    { ...validBase, content: `정확히 일치하는 알려진 주소 ${knownPrefixUrl} 평문 포함` },
-    { ...validBase, description: `요약에 들어간 ${ampEncodedSignedUrl}` },
-    { ...validBase, description: `요약 괄호 서명 ${parenDispositionSignedUrl}` },
-    { ...validBase, description: `요약 중첩 서명 ${nestedRedirectComboUrl}` },
-    {
-      ...validBase,
-      description: `https://docs.example.com/a;${signedUrl}`,
-    },
-    {
-      ...validBase,
-      description: `https://docs.example.com/a?v=1;${signedUrl}`,
-    },
-    {
-      ...validBase,
-      description: `https://docs.example.com/a#sec;${ampEncodedSignedUrl}`,
-    },
-    { ...validBase, title: `제목 ${ampEncodedKnownOnlyUrl}` },
-    { ...validBase, tags: ["?Signature=1&Expires=2"] },
+    { ...validBase, content: "본문 이미지 ![로컬](blob:https://campuspolio.example/abc-123) 포함" },
+    { ...validBase, content: "본문 데이터 ![데이터](data:image/png;base64,iVBORw0KGgo=) 포함" },
+    { ...validBase, content: '<img src="blob:https://campuspolio.example/html-img" />' },
+    { ...validBase, description: "요약 blob:https://campuspolio.example/desc 포함" },
+    { ...validBase, title: "제목 data:image/png;base64,iVBORw0KGgo=" },
+    { ...validBase, tags: ["blob:null/1"] },
   ]) {
-    assert.equal(
-      validateProjectWritePayload(badPayload, "update", { knownEphemeralUrls: knownSet }).ok,
-      false
-    );
-    assert.equal(
-      validateProjectWritePayload(badPayload, "publish", { knownEphemeralUrls: knownSet }).ok,
-      false
-    );
+    assert.equal(validateProjectWritePayload(badPayload, "update").ok, false);
+    assert.equal(validateProjectWritePayload(badPayload, "publish").ok, false);
+  }
+
+  // 보조 유틸 `containsEphemeralProjectAssetReference`의 서명 URL 정밀 탐지·오탐 방지 회귀 검증을 유지한다.
+  for (const signedSample of [
+    `본문 평문 주소 ${signedUrl} 포함`,
+    `괄호 쿼리 평문 ${parenDispositionSignedUrl} 포함`,
+    `중첩 URL 쿼리 평문 ${nestedRedirectComboUrl} 포함`,
+    `[괄호 링크](${parenDispositionSignedUrl}) 포함`,
+    `[중첩 링크](${nestedRedirectComboUrl}) 포함`,
+    `[세미콜론 쿼리 링크](${semiHttpsComboUrl}) 포함`,
+    `![느낌표 등록 주소](${knownBangUrl}) 포함`,
+    `[엔티티 링크](${ampEncodedSignedUrl}) 포함`,
+    `[숫자 엔티티](${numEncodedSignedUrl}) 포함`,
+    `[16진 엔티티](${hexEncodedSignedUrl}) 포함`,
+    `[알려진 엔티티](${ampEncodedKnownOnlyUrl}) 포함`,
+    `![참조][ref1]\n\n[ref1]: ${ampEncodedSignedUrl}`,
+    `https://docs.example.com/a;${signedUrl}`,
+    `https://docs.example.com/a?v=1;${signedUrl}`,
+    `https://docs.example.com/a#sec;${ampEncodedSignedUrl}`,
+  ]) {
+    assert.equal(containsEphemeralProjectAssetReference(signedSample, knownSet), true);
   }
 
   // 일반 외부 문서 주소의 단독 signature/expires 쿼리, 세미콜론 파라미터 값(`filter=current;expires=3600`), 이중/이스케이프 엔티티(`&amp;amp;expires=`, `\&amp;expires=`), 상위 접두가 겹치는 별개 주소(`/preview/1234`)는 오탐하지 않고 원문을 그대로 유지한다.
@@ -580,16 +684,16 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     "기술 문서 참고 [서명 알고리즘](https://docs.example.com/guide?signature=rsa-pss) 및 [만료 정책](https://docs.example.com/cache?expires=3600) 및 [세미콜론 필터](https://docs.example.com/items?filter=current;expires=3600&signature=1) 및 [이중 엔티티](https://docs.example.com/items?signature=1&amp;amp;expires=3600) 및 [이스케이프 엔티티](https://docs.example.com/items?signature=1\\&amp;expires=3600) 및 [별개 정식 주소](https://files.internal.example/preview/1234)";
   const benignPlainDescription =
     "평문 안내 https://docs.example.com/guide?signature=rsa-pss 그리고 https://docs.example.com/cache?expires=3600 및 https://docs.example.com/items?filter=current;expires=3600&signature=1 및 https://docs.example.com/items?signature=1&amp;amp;expires=3600 및 https://a.example.com?signature=1;https://b.example.com?expires=2 및 https://files.internal.example/preview/1234";
+  assert.equal(containsEphemeralProjectAssetReference(benignDocContent, knownSet), false);
+  assert.equal(containsEphemeralProjectAssetReference(benignPlainDescription, knownSet), false);
   const benignUpdateOk = validateProjectWritePayload(
     { ...validBase, description: benignPlainDescription, content: benignDocContent },
-    "update",
-    { knownEphemeralUrls: knownSet }
+    "update"
   );
   assert.equal(benignUpdateOk.ok, true);
   const benignOk = validateProjectWritePayload(
     { ...validBase, description: benignPlainDescription, content: benignDocContent },
-    "publish",
-    { knownEphemeralUrls: knownSet }
+    "publish"
   );
   assert.equal(benignOk.ok, true);
   if (benignOk.ok) {
@@ -597,28 +701,17 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     assert.equal(benignOk.payload.description, benignPlainDescription);
   }
 
-  // 괄호 포함 서명 URL, 중첩 URL 쿼리 서명 조합, 세미콜론 연접 서명 URL은 PATCH와 publish 모두에서 거절된다.
-  for (const blockedDesc of [
-    `https://docs.example.com/a?v=1;${signedUrl}`,
-    parenDispositionSignedUrl,
-    nestedRedirectComboUrl,
+  // 브라우저 로컬 임시 스킴(`blob:`, `data:`)이 포함된 요청은 PATCH와 publish 모두에서 거절된다.
+  for (const blockedContent of [
+    "![임시](blob:https://campuspolio.example/local-1)",
+    "![임시](data:image/png;base64,iVBORw0KGgo=)",
   ]) {
     await assert.rejects(
-      () =>
-        updateProject(
-          77,
-          { ...validBase, description: blockedDesc },
-          { knownEphemeralUrls: knownSet }
-        ),
+      () => updateProject(77, { ...validBase, content: blockedContent }),
       (error: unknown) => error instanceof ApiError && error.status === 400
     );
     await assert.rejects(
-      () =>
-        publishProject(
-          77,
-          { ...validBase, description: blockedDesc },
-          { knownEphemeralUrls: knownSet }
-        ),
+      () => publishProject(77, { ...validBase, content: blockedContent }),
       (error: unknown) => error instanceof ApiError && error.status === 400
     );
   }
@@ -629,63 +722,33 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
         status: 200,
         headers: { "content-type": "application/json" },
       });
-    const splitUrlsPatchOk = await updateProject(
-      77,
-      { ...validBase, description: benignPlainDescription, content: benignDocContent },
-      { knownEphemeralUrls: knownSet }
-    );
+    const splitUrlsPatchOk = await updateProject(77, {
+      ...validBase,
+      description: benignPlainDescription,
+      content: benignDocContent,
+    });
     assert.equal(splitUrlsPatchOk.projectId, 77);
-    const splitUrlsPublishOk = await publishProject(
-      77,
-      { ...validBase, description: benignPlainDescription, content: benignDocContent },
-      { knownEphemeralUrls: knownSet }
-    );
+    const splitUrlsPublishOk = await publishProject(77, {
+      ...validBase,
+      description: benignPlainDescription,
+      content: benignDocContent,
+    });
     assert.equal(splitUrlsPublishOk.success, true);
+
+    const presignedContentPatchOk = await updateProject(77, {
+      ...validBase,
+      content: presignedMarkdownContent,
+      thumbnail: longPresignedThumbnailUrl,
+    });
+    assert.equal(presignedContentPatchOk.projectId, 77);
+    const presignedContentPublishOk = await publishProject(77, {
+      ...validBase,
+      content: presignedMarkdownContent,
+      thumbnail: longPresignedThumbnailUrl,
+    });
+    assert.equal(presignedContentPublishOk.success, true);
   } finally {
     globalThis.fetch = originalFetchForBoundary;
-  }
-
-  await assert.rejects(
-    () =>
-      updateProject(
-        77,
-        { ...validBase, content: `[링크](${ampEncodedSignedUrl})` },
-        { knownEphemeralUrls: knownSet }
-      ),
-    (error: unknown) => error instanceof ApiError && error.status === 400
-  );
-  await assert.rejects(
-    () =>
-      publishProject(
-        77,
-        { ...validBase, content: `[링크](${ampEncodedKnownOnlyUrl})` },
-        { knownEphemeralUrls: knownSet }
-      ),
-    (error: unknown) => error instanceof ApiError && error.status === 400
-  );
-
-  for (const blockedContent of [
-    `[세미콜론 쿼리 링크](${semiHttpsComboUrl})`,
-    `![느낌표 등록](${knownBangUrl})`,
-  ]) {
-    await assert.rejects(
-      () =>
-        updateProject(
-          77,
-          { ...validBase, content: blockedContent },
-          { knownEphemeralUrls: knownSet }
-        ),
-      (error: unknown) => error instanceof ApiError && error.status === 400
-    );
-    await assert.rejects(
-      () =>
-        publishProject(
-          77,
-          { ...validBase, content: blockedContent },
-          { knownEphemeralUrls: knownSet }
-        ),
-      (error: unknown) => error instanceof ApiError && error.status === 400
-    );
   }
 
   // 파일 사전검사 경계
@@ -1051,11 +1114,11 @@ test("내장 Mock 격리 프로세스: 무쿠키 비로그인, 권한 행렬, �
     assert.equal(afterAnonymousVerifyAttempt.data.id, 1);
     assert.equal(afterAnonymousVerifyAttempt.data.universityVerified, false);
 
-    // 7. Mock 직접 호출도 entity 등록 처리기를 통해 괄호·중첩 쿼리·세미콜론 연접 서명 URL은 차단하고 개별 일반 URL은 통과시킨다.
-    for (const badDesc of [
-      "https://docs.example.com/a?v=1;https://bucket.s3.amazonaws.com/f.png?X-Amz-Signature=1",
-      "https://bucket.s3.amazonaws.com/a.png?response-content-disposition=inline(filename)&X-Amz-Signature=mock",
-      "https://cdn.example.com/file.png?signature=abc&redirect=https://app.example.com/next&expires=123",
+    // 7. Mock 직접 호출도 entity 등록 처리기를 통해 브라우저 로컬 임시 스킴(blob/data)은 차단하고,
+    // 백엔드 확정 계약대로 S3 프리사인드 본문 이미지·대표 이미지와 일반 URL은 통과시킨다.
+    for (const badLocalContent of [
+      "![로컬](blob:https://campuspolio.example/local-temp)",
+      "![데이터](data:image/png;base64,iVBORw0KGgo=)",
     ]) {
       await assert.rejects(
         () => apiRequest("/api/projects/2", {
@@ -1063,8 +1126,8 @@ test("내장 Mock 격리 프로세스: 무쿠키 비로그인, 권한 행렬, �
           headers: { cookie: "accessToken=mock-unverified" },
           body: {
             title: "제목",
-            description: badDesc,
-            content: "가".repeat(35),
+            description: "요약",
+            content: badLocalContent,
             thumbnail: "https://cdn.example.com/a.png",
             tags: [],
           },
@@ -1072,18 +1135,18 @@ test("내장 Mock 격리 프로세스: 무쿠키 비로그인, 권한 행렬, �
         (e) => e instanceof ApiError && e.status === 400 && e.code === "INVALID_REQUEST"
       );
     }
-    const splitBenignMockPatch = await apiRequest("/api/projects/2", {
+    const presignedMockPatch = await apiRequest("/api/projects/2", {
       method: "PATCH",
       headers: { cookie: "accessToken=mock-unverified" },
       body: {
         title: "제목",
         description: "참고 https://a.example.com?signature=1 및 https://b.example.com?expires=2",
-        content: "가".repeat(35),
-        thumbnail: "https://cdn.example.com/a.png",
+        content: "# 프로젝트 소개\\n\\n프로젝트 설명입니다.\\n\\n![프로젝트 이미지](https://bucket.s3.ap-northeast-2.amazonaws.com/projects/123/image.png?X-Amz-Signature=mock)",
+        thumbnail: "https://campuspolio-storage-2026.s3.ap-northeast-2.amazonaws.com/projects/2/thumb.png?X-Amz-Signature=mock",
         tags: [],
       },
     });
-    assert.equal(splitBenignMockPatch.success, true);
+    assert.equal(presignedMockPatch.success, true);
 
     // 8. 브라우저 쿠키 저장소 두 개(A, B)가 각각 일반 로그인할 때 고유 세션 토큰이 발급되며, A 로그아웃·재로그인이 B나 폐기된 옛 토큰에 영향을 주지 않는다.
     const jars = { a: "", b: "" };

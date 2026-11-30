@@ -825,24 +825,6 @@ function createDraft(body: unknown, actor: MockSessionActor) {
 }
 
 /**
- * 현재 Mock 저장소에 등록된 모든 파일 임시 URL 집합을 수집한다.
- * @returns 임시 파일 URL 집합
- */
-function collectKnownEphemeralUrls(): ReadonlySet<string> {
-  const urls = new Set<string>()
-
-  for (const files of getMockProjectStore().projectFiles.values()) {
-    for (const file of files) {
-      if (file.fileUrl) {
-        urls.add(file.fileUrl)
-      }
-    }
-  }
-
-  return urls
-}
-
-/**
  * 다섯 필드 전체 저장/발행 본문을 entity 공통 `validateProjectWritePayload`로 검증한다.
  * @param body API 요청 본문
  * @param mode 저장 또는 발행 여부
@@ -918,7 +900,6 @@ function validateWriteBody(
     },
     mode,
     {
-      knownEphemeralUrls: collectKnownEphemeralUrls(),
       preservedOriginalThumbnail: preservedOriginalThumbnail ?? undefined,
     }
   )

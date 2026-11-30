@@ -23,8 +23,8 @@ export type ProjectWriteField =
   | "tags"
 
 export type ProjectWriteValidationOptions = {
-  knownEphemeralUrls?: ReadonlySet<string>
   knownNonThumbnailEphemeralUrls?: ReadonlySet<string>
+  deletedAssetUrls?: ReadonlySet<string>
   preservedOriginalThumbnail?: string
 }
 
@@ -46,7 +46,9 @@ export type ProjectWriteValidationResult =
 
 export type ProjectOriginIssue =
   | "thumbnail-ephemeral"
+  | "thumbnail-deleted-asset"
   | "content-ephemeral"
+  | "content-deleted-asset"
   | "description-ephemeral"
   | "title-ephemeral"
   | "tags-ephemeral"
@@ -750,6 +752,133 @@ function toPresignedObjectIdentity(singleUrl: string): string | null {
 }
 
 /**
+ * Markdown 본문에서 삭제된 파일과 동일한 스토리지 객체 URL을 참조하는 이미지 구문
+ * (`![alt](url)`, `![alt](<url>)`, 참조형 `![alt][ref]` + `[ref]: url`, HTML `<img src="...">`)을 제거한다.
+ * 펜스 코드 블록·인라인 코드 예시, `data-src` 등 다른 속성, 다른 본문 텍스트와 미삭제 이미지는 원문 그대로 보존한다.
+ * @param markdown 현재 본문 Markdown 문자열
+ * @param targetAssetUrl 삭제된 파일의 URL
+ * @returns 삭제된 이미지 참조가 제거된 Markdown 문자열
+ */
+export function removeProjectAssetReferencesFromMarkdown(
+  markdown: string,
+  targetAssetUrl: string
+): string {
+  const trimmedTarget = targetAssetUrl.trim()
+
+  if (!markdown || !trimmedTarget) {
+    return markdown
+  }
+
+  const protectedSegments: string[] = []
+  /** 코드 블록과 인라인 코드 구간을 플레이스홀더로 보호해 예시 문법이 삭제되지 않게 한다. */
+  const protectSegment = (segment: string) => {
+    const index = protectedSegments.push(segment) - 1
+    return `\u0000CODEPROT${index}\u0000`
+  }
+
+  // 1) 펜스 코드 블록(```...``` / ~~~...~~~)과 인라인 코드(`...`)를 먼저 보호한다.
+  let next = markdown.replace(
+    /(^|\r?\n)([ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\3[ \t]*(?=\r?\n|$)|$))/g,
+    (full) => protectSegment(full)
+  )
+  next = next.replace(/(`+)([^`]|(?!\1)`)*?\1/g, (full) => protectSegment(full))
+
+  // 2) 참조형 링크·이미지 정의(`[ref]: url` 또는 `[ref]: <url>`) 중 삭제 대상과 일치하는 정의를 제거하고 라벨을 수집한다.
+  const removedRefLabels = new Set<string>()
+  next = next.replace(
+    /(^|\r?\n)[ \t]*\[([^\]]+)]:[ \t]*(?:<([^>\r\n]+)>|([^\s\r\n]+))([ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*(?=\r?\n|$)/g,
+    (
+      full,
+      leadingBreak: string,
+      label: string,
+      angleUrl: string | undefined,
+      plainUrl: string | undefined
+    ) => {
+      const destUrl = decodeHtmlEntitiesSinglePass((angleUrl ?? plainUrl ?? "").trim())
+      if (isSameProjectStorageAssetUrl(destUrl, trimmedTarget)) {
+        removedRefLabels.add(label.trim().toLowerCase())
+        return leadingBreak
+      }
+      return full
+    }
+  )
+
+  if (removedRefLabels.size > 0) {
+    next = next.replace(
+      /!\[([^\]]*)]\[([^\]]*)]/g,
+      (full, alt: string, ref: string) => {
+        const key = (ref.trim() || alt.trim()).toLowerCase()
+        return removedRefLabels.has(key) ? "" : full
+      }
+    )
+    next = next.replace(/!\[([^\]]+)](?![(\[])/g, (full, ref: string) => {
+      return removedRefLabels.has(ref.trim().toLowerCase()) ? "" : full
+    })
+  }
+
+  // 3) 인라인 Markdown 이미지(`![alt](<url>)`, `![alt](url)`)에서 삭제 대상만 제거한다.
+  next = next.replace(
+    /!\[[^\]]*]\((?:<([^>\r\n]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\)/g,
+    (full, angleUrl: string | undefined, plainUrl: string | undefined) => {
+      const destUrl = decodeHtmlEntitiesSinglePass((angleUrl ?? plainUrl ?? "").trim())
+      return isSameProjectStorageAssetUrl(destUrl, trimmedTarget) ? "" : full
+    }
+  )
+
+  // 4) HTML `<img>` 태그의 실제 `src` 속성만 검사한다(`data-src` 등 접두 속성은 무시).
+  next = next.replace(
+    /<img\b(?:[^>"']|"[^"]*"|'[^']*')*?\s+src=(?:"([^"]+)"|'([^']+)')(?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi,
+    (full, doubleQuotedSrc: string | undefined, singleQuotedSrc: string | undefined) => {
+      const decodedSrc = decodeHtmlEntitiesSinglePass(
+        (doubleQuotedSrc ?? singleQuotedSrc ?? "").trim()
+      )
+      return isSameProjectStorageAssetUrl(decodedSrc, trimmedTarget) ? "" : full
+    }
+  )
+
+  // 5) 보호한 코드 블록과 인라인 코드를 원문 그대로 복원한다.
+  return next.replace(/\u0000CODEPROT(\d+)\u0000/g, (_full, indexText: string) => {
+    return protectedSegments[Number(indexText)] ?? ""
+  })
+}
+
+/**
+ * 주어진 문자열에 현재 세션에서 이미 서버 삭제된 파일 URL 참조가 남아 있는지 검사한다.
+ * @param value 검사할 URL 또는 Markdown 본문
+ * @param deletedAssetUrls 현재 세션에서 삭제 완료된 파일 URL 집합
+ * @returns 삭제된 파일 참조가 포함되면 true
+ */
+function containsDeletedAssetReference(
+  value: string,
+  deletedAssetUrls?: ReadonlySet<string>
+): boolean {
+  if (!deletedAssetUrls || deletedAssetUrls.size === 0) {
+    return false
+  }
+
+  const trimmed = value.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  const candidates = new Set<string>([trimmed, decodeHtmlEntitiesSinglePass(trimmed)])
+  for (const parsedUrl of extractMarkdownImageUrls(value)) {
+    candidates.add(parsedUrl)
+  }
+
+  for (const candidate of candidates) {
+    for (const deletedUrl of deletedAssetUrls) {
+      if (isSameProjectStorageAssetUrl(candidate, deletedUrl)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
+
+/**
  * 두 URL이 동일한 파일 객체를 가리키는지 판별한다.
  * 둘 다 클라우드 프리사인드 서명 URL(`X-Amz-*` 등)인 경우 서명·만료 전용 query 차이만
  * 무시하고 `origin + pathname + 비-서명 query` 일치로 동일 스토리지 객체를 식별한다.
@@ -824,8 +953,8 @@ function matchesKnownNonThumbnailEphemeralUrl(
 
 /**
  * 문자열에 서버가 저장·재조회할 수 없는 브라우저 로컬 임시 URL(`blob:` 또는 `data:`)이
- * 포함되어 있는지 판별한다.
- * @param value 검사할 URL 또는 텍스트
+ * 포함되어 있는지 판별한다. Markdown 이미지·링크 AST URL과 평문/HTML 속성을 함께 검사한다.
+ * @param value 검사할 URL 또는 Markdown 텍스트
  * @returns 브라우저 로컬 임시 스킴이 포함되면 true
  */
 function containsLocalTransientUrl(value: string): boolean {
@@ -833,6 +962,12 @@ function containsLocalTransientUrl(value: string): boolean {
 
   if (!trimmed) {
     return false
+  }
+
+  for (const parsedUrl of extractMarkdownImageUrls(value)) {
+    if (/^(?:blob|data):/i.test(parsedUrl.trim())) {
+      return true
+    }
   }
 
   const singleDecoded = decodeHtmlEntitiesSinglePass(trimmed)
@@ -847,12 +982,12 @@ function containsLocalTransientUrl(value: string): boolean {
 }
 
 /**
- * 쓰기 대상 필드들에 원본 저장값을 보존할 수 없는 임시 URL이 포함되어 있는지 검사한다.
- * 대표 이미지(`thumbnail`)는 백엔드가 S3 경로로 저장하고 조회 시 30분마다 프리사인드 URL을
- * 갱신하므로 브라우저 로컬 스킴(`blob:`, `data:`)과 `CONTENT_IMAGE` 등 비-대표 이미지 업로드 URL만 차단하고,
- * 본문 등 나머지 필드는 본문 이미지 갱신 로직이 확정되기 전까지 임시 서명 URL 유입을 계속 차단한다.
- * @param input 제목, 설명, 본문, 썸네일, 태그 및 알려진 임시 URL 집합
- * @returns 발견된 원본 보존 불가 사유 또는 null
+ * 쓰기 대상 필드들에 저장할 수 없는 로컬 임시 URL(`blob:`, `data:`),
+ * 비-대표 이미지 업로드 URL의 대표 이미지 유입, 또는 이미 삭제된 파일 URL 재유입이 있는지 검사한다.
+ * 백엔드 최종 계약에 따라 대표 이미지(`thumbnail`, 최대 4,096자)와 본문 이미지(`content` Markdown)
+ * 모두 서버가 발급한 S3 프리사인드 URL 전송을 허용한다.
+ * @param input 제목, 설명, 본문, 썸네일, 태그 및 비-대표 이미지·삭제 파일 추적 집합
+ * @returns 발견된 저장 불가 사유 또는 null
  */
 export function findUnrestorableProjectOriginIssue(input: {
   title?: string
@@ -860,13 +995,13 @@ export function findUnrestorableProjectOriginIssue(input: {
   content: string
   thumbnail: string
   tags?: ReadonlyArray<string>
-  knownEphemeralUrls?: ReadonlySet<string>
   knownNonThumbnailEphemeralUrls?: ReadonlySet<string>
+  deletedAssetUrls?: ReadonlySet<string>
 }): ProjectOriginIssue | null {
   const {
     content,
+    deletedAssetUrls,
     description,
-    knownEphemeralUrls,
     knownNonThumbnailEphemeralUrls,
     tags,
     thumbnail,
@@ -880,31 +1015,29 @@ export function findUnrestorableProjectOriginIssue(input: {
     return "thumbnail-ephemeral"
   }
 
-  if (containsEphemeralProjectAssetReference(content, knownEphemeralUrls)) {
+  if (containsDeletedAssetReference(thumbnail, deletedAssetUrls)) {
+    return "thumbnail-deleted-asset"
+  }
+
+  if (containsLocalTransientUrl(content)) {
     return "content-ephemeral"
   }
 
-  if (
-    typeof description === "string" &&
-    containsEphemeralProjectAssetReference(description, knownEphemeralUrls)
-  ) {
+  if (containsDeletedAssetReference(content, deletedAssetUrls)) {
+    return "content-deleted-asset"
+  }
+
+  if (typeof description === "string" && containsLocalTransientUrl(description)) {
     return "description-ephemeral"
   }
 
-  if (
-    typeof title === "string" &&
-    containsEphemeralProjectAssetReference(title, knownEphemeralUrls)
-  ) {
+  if (typeof title === "string" && containsLocalTransientUrl(title)) {
     return "title-ephemeral"
   }
 
   if (
     Array.isArray(tags) &&
-    tags.some(
-      (tag) =>
-        typeof tag === "string" &&
-        containsEphemeralProjectAssetReference(tag, knownEphemeralUrls)
-    )
+    tags.some((tag) => typeof tag === "string" && containsLocalTransientUrl(tag))
   ) {
     return "tags-ephemeral"
   }
@@ -965,18 +1098,13 @@ export function validateProjectWritePayload(
     }
   }
 
-  if (
-    containsEphemeralProjectAssetReference(
-      rawTitle,
-      options.knownEphemeralUrls
-    )
-  ) {
+  if (containsLocalTransientUrl(rawTitle)) {
     return {
       ok: false,
       field: "title",
       code: "INVALID_REQUEST",
       message:
-        "프로젝트 제목에 만료되는 임시 파일 URL을 포함할 수 없습니다.",
+        "프로젝트 제목에 브라우저 임시 주소(blob/data)를 포함할 수 없습니다.",
     }
   }
 
@@ -992,18 +1120,13 @@ export function validateProjectWritePayload(
     }
   }
 
-  if (
-    containsEphemeralProjectAssetReference(
-      input.description,
-      options.knownEphemeralUrls
-    )
-  ) {
+  if (containsLocalTransientUrl(input.description)) {
     return {
       ok: false,
       field: "description",
       code: "INVALID_REQUEST",
       message:
-        "프로젝트 요약 설명에 만료되는 임시 파일 URL이 포함되어 있어 전체 저장을 중단합니다.",
+        "프로젝트 요약 설명에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다.",
     }
   }
 
@@ -1025,18 +1148,23 @@ export function validateProjectWritePayload(
     }
   }
 
-  if (
-    containsEphemeralProjectAssetReference(
-      input.content,
-      options.knownEphemeralUrls
-    )
-  ) {
+  if (containsLocalTransientUrl(input.content)) {
     return {
       ok: false,
       field: "content",
       code: "INVALID_REQUEST",
       message:
-        "본문에 만료되는 임시 이미지·파일 URL이 포함되어 있어 데이터 손실을 막기 위해 전체 저장을 중단합니다.",
+        "본문에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다. 이미지 삽입 버튼으로 파일을 업로드해주세요.",
+    }
+  }
+
+  if (containsDeletedAssetReference(input.content, options.deletedAssetUrls)) {
+    return {
+      ok: false,
+      field: "content",
+      code: "INVALID_REQUEST",
+      message:
+        "본문에 이미 삭제된 프로젝트 파일 주소가 포함되어 있습니다. 해당 이미지 참조를 제거한 뒤 저장해주세요.",
     }
   }
 
@@ -1084,6 +1212,16 @@ export function validateProjectWritePayload(
       code: "INVALID_REQUEST",
       message:
         "본문·첨부용으로 업로드한 임시 파일 주소는 대표 이미지로 저장할 수 없습니다. 대표 이미지 파일 업로드를 사용하거나 유효한 대표 이미지 주소를 입력해주세요.",
+    }
+  }
+
+  if (containsDeletedAssetReference(input.thumbnail, options.deletedAssetUrls)) {
+    return {
+      ok: false,
+      field: "thumbnail",
+      code: "INVALID_REQUEST",
+      message:
+        "이미 삭제된 파일 주소는 대표 이미지로 저장할 수 없습니다. 새 대표 이미지를 업로드하거나 다른 주소를 입력해주세요.",
     }
   }
 
@@ -1180,17 +1318,12 @@ export function validateProjectWritePayload(
       }
     }
 
-    if (
-      containsEphemeralProjectAssetReference(
-        rawTag,
-        options.knownEphemeralUrls
-      )
-    ) {
+    if (containsLocalTransientUrl(rawTag)) {
       return {
         ok: false,
         field: "tags",
         code: "INVALID_REQUEST",
-        message: "태그에 만료되는 임시 URL을 포함할 수 없습니다.",
+        message: "태그에 브라우저 임시 주소(blob/data)를 포함할 수 없습니다.",
       }
     }
 

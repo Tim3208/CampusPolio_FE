@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,6 +43,7 @@ import {
   MIN_PROJECT_PUBLISH_CONTENT_LENGTH,
   normalizeProjectTag,
   publishProject,
+  removeProjectAssetReferencesFromMarkdown,
   requestProjectFileUpload,
   updateProject,
   validateProjectUploadImageFile,
@@ -416,32 +418,15 @@ export function ProjectEditorForm({
   );
   const [thumbnailPreviewAsset, setThumbnailPreviewAsset] =
     useState<UploadedProjectAsset | null>(null);
-  const [ephemeralUrls, setEphemeralUrls] = useState<string[]>(() => {
-    const urls: string[] = [];
-
-    if (Array.isArray(initialProject?.files)) {
-      for (const file of initialProject.files) {
-        if (file?.fileUrl) {
-          urls.push(file.fileUrl);
-        }
-      }
-    }
-
-    if (Array.isArray(initialFiles)) {
-      for (const file of initialFiles) {
-        if (file?.fileUrl) {
-          urls.push(file.fileUrl);
-        }
-      }
-    }
-
-    return urls;
-  });
   const [nonThumbnailEphemeralUrls, setNonThumbnailEphemeralUrls] = useState<
     string[]
   >([]);
+  const [deletedAssetUrls, setDeletedAssetUrls] = useState<string[]>([]);
   const thumbnailEditSeqRef = useRef(0);
   const [isUploading, setIsUploading] = useState(false);
+  const [pendingInlineImages, setPendingInlineImages] = useState<
+    Array<{ name: string; fileUrl: string }>
+  >([]);
   const [deletingFileIds, setDeletingFileIds] = useState<number[]>([]);
   const deletingFileIdSetRef = useRef<Set<number>>(new Set());
   const [savingAction, setSavingAction] = useState<SavingAction | null>(null);
@@ -455,24 +440,25 @@ export function ProjectEditorForm({
   const years = getProductionYears();
   const isSaving = savingAction !== null;
   const isDeletingAnyFile = deletingFileIds.length > 0;
+  const isInsertingInlineImage = pendingInlineImages.length > 0;
   const isFilesLoading = filesLoadState === "loading";
   const effectiveDescription = hasCustomDescription
     ? description
     : getMarkdownSummary(content);
-  const knownEphemeralUrlSet = useMemo(
-    () => new Set(ephemeralUrls.filter(Boolean)),
-    [ephemeralUrls],
-  );
   const knownNonThumbnailEphemeralUrlSet = useMemo(
     () => new Set(nonThumbnailEphemeralUrls.filter(Boolean)),
     [nonThumbnailEphemeralUrls],
+  );
+  const deletedAssetUrlSet = useMemo(
+    () => new Set(deletedAssetUrls.filter(Boolean)),
+    [deletedAssetUrls],
   );
   const originIssue = useMemo(
     () =>
       findUnrestorableProjectOriginIssue({
         content,
+        deletedAssetUrls: deletedAssetUrlSet,
         description: effectiveDescription,
-        knownEphemeralUrls: knownEphemeralUrlSet,
         knownNonThumbnailEphemeralUrls: knownNonThumbnailEphemeralUrlSet,
         tags,
         thumbnail,
@@ -480,8 +466,8 @@ export function ProjectEditorForm({
       }),
     [
       content,
+      deletedAssetUrlSet,
       effectiveDescription,
-      knownEphemeralUrlSet,
       knownNonThumbnailEphemeralUrlSet,
       tags,
       thumbnail,
@@ -531,28 +517,6 @@ export function ProjectEditorForm({
   }, []);
 
   /**
-   * 임시 미리보기 URL을 추적 집합에 등록해 저장 payload 유입을 차단한다.
-   * @param urls 추가할 임시 URL 배열
-   */
-  const registerEphemeralUrls = useCallback((urls: string[]) => {
-    const valid = urls.map((url) => url.trim()).filter(Boolean);
-
-    if (valid.length === 0) {
-      return;
-    }
-
-    setEphemeralUrls((current) => {
-      const merged = new Set(current);
-
-      for (const item of valid) {
-        merged.add(item);
-      }
-
-      return Array.from(merged);
-    });
-  }, []);
-
-  /**
    * 서버 파일 목록을 조회하고 그사이 발생한 로컬 업로드·삭제 변경을 덮어쓰지 않도록 순서에 맞춰 병합한다.
    * @param targetProjectId 조회할 프로젝트 ID
    * @param isCancelled 언마운트 여부 확인 콜백
@@ -575,7 +539,6 @@ export function ProjectEditorForm({
           .filter((item) => !deletedFileIdsRef.current.has(item.fileId))
           .map(mapProjectFileToAsset);
 
-        registerEphemeralUrls(files.map((item) => item.fileUrl));
         setUploadedAssets((currentAssets) => {
           if (mutationAtStart === filesMutationSeqRef.current) {
             return mappedServerAssets;
@@ -619,7 +582,7 @@ export function ProjectEditorForm({
         syncFilesLoadState("error");
       }
     },
-    [registerEphemeralUrls, syncFilesLoadState],
+    [syncFilesLoadState],
   );
 
   /**
@@ -634,6 +597,53 @@ export function ProjectEditorForm({
 
     await loadProjectFileList(targetId);
   }
+
+  useLayoutEffect(() => {
+    if (
+      isUploading ||
+      isSaving ||
+      isFilesLoading ||
+      isDeletingAnyFile ||
+      pendingInlineImages.length === 0 ||
+      !richEditorRef.current
+    ) {
+      return;
+    }
+
+    // disabled=false가 contenteditable/textarea DOM에 반영된 commit 이후 본문 이미지를 삽입한다.
+    let failedCount = 0;
+
+    for (const item of pendingInlineImages) {
+      const inserted = richEditorRef.current.insertImage(
+        item.name,
+        item.fileUrl,
+      );
+
+      if (!inserted) {
+        failedCount += 1;
+      }
+    }
+
+    setPendingInlineImages([]);
+
+    if (failedCount === 0) {
+      setNotice("이미지를 업로드하여 본문에 삽입했습니다.");
+    } else if (failedCount === pendingInlineImages.length) {
+      setNotice(
+        "이미지를 업로드했지만 본문 자동 삽입에 실패했습니다. 첨부 파일 목록 또는 Markdown 원문 편집에서 확인해주세요.",
+      );
+    } else {
+      setNotice(
+        `일부 이미지(${failedCount}개)의 본문 자동 삽입에 실패했습니다. 첨부 파일 목록 또는 Markdown 원문 편집에서 확인해주세요.`,
+      );
+    }
+  }, [
+    isDeletingAnyFile,
+    isFilesLoading,
+    isSaving,
+    isUploading,
+    pendingInlineImages,
+  ]);
 
   useEffect(() => {
     if (mode !== "edit" || !projectId) {
@@ -750,11 +760,6 @@ export function ProjectEditorForm({
             setTags(
               Array.isArray(loadedProject.tags) ? [...loadedProject.tags] : [],
             );
-            registerEphemeralUrls(
-              (Array.isArray(loadedProject.files) ? loadedProject.files : [])
-                .map((item) => item.fileUrl)
-                .filter((url): url is string => Boolean(url)),
-            );
           }
         }
 
@@ -791,7 +796,6 @@ export function ProjectEditorForm({
     loadProjectFileList,
     mode,
     projectId,
-    registerEphemeralUrls,
     reloadNonce,
   ]);
 
@@ -854,13 +858,13 @@ export function ProjectEditorForm({
 
   const writeValidationOptions = useMemo(
     () => ({
-      knownEphemeralUrls: knownEphemeralUrlSet,
+      deletedAssetUrls: deletedAssetUrlSet,
       knownNonThumbnailEphemeralUrls: knownNonThumbnailEphemeralUrlSet,
       preservedOriginalThumbnail:
         mode === "edit" ? originalThumbnail : undefined,
     }),
     [
-      knownEphemeralUrlSet,
+      deletedAssetUrlSet,
       knownNonThumbnailEphemeralUrlSet,
       mode,
       originalThumbnail,
@@ -1026,7 +1030,11 @@ export function ProjectEditorForm({
 
         filesMutationSeqRef.current += 1;
         deletedFileIdsRef.current.delete(upload.fileId);
-        registerEphemeralUrls([upload.fileUrl]);
+        setDeletedAssetUrls((current) =>
+          current.filter(
+            (url) => !isSameProjectStorageAssetUrl(url, upload.fileUrl),
+          ),
+        );
         setUploadedAssets((currentAssets) => [...currentAssets, asset]);
 
         if (purpose === "THUMBNAIL") {
@@ -1040,6 +1048,12 @@ export function ProjectEditorForm({
           }
         } else {
           registerNonThumbnailEphemeralUrls([upload.fileUrl]);
+          if (sourceLabel === "inline") {
+            setPendingInlineImages((current) => [
+              ...current,
+              { name: file.name, fileUrl: upload.fileUrl },
+            ]);
+          }
         }
 
         uploadedCount += 1;
@@ -1050,9 +1064,7 @@ export function ProjectEditorForm({
           "대표 이미지 파일을 업로드하여 대표 이미지 주소에 반영했습니다. 조회 시 서버에서 30분마다 유효 주소로 갱신됩니다.",
         );
       } else if (sourceLabel === "inline") {
-        setNotice(
-          "이미지를 프로젝트 파일로 업로드했습니다. 본문 이미지 자동 갱신은 백엔드 수정 대기 중이므로 본문 Markdown에는 자동 삽입하지 않습니다.",
-        );
+        setNotice("이미지를 업로드했습니다. 본문에 삽입하는 중입니다...");
       } else {
         setNotice(`${uploadedCount}개 이미지 파일을 업로드했습니다.`);
       }
@@ -1177,10 +1189,27 @@ export function ProjectEditorForm({
         currentPreview?.fileId === asset.fileId ? null : currentPreview,
       );
       if (asset.previewUrl) {
+        setDeletedAssetUrls((current) =>
+          current.includes(asset.previewUrl)
+            ? current
+            : [...current, asset.previewUrl],
+        );
+        setPendingInlineImages((current) =>
+          current.filter(
+            (item) =>
+              !isSameProjectStorageAssetUrl(item.fileUrl, asset.previewUrl),
+          ),
+        );
         setThumbnail((currentThumbnail) =>
           isSameProjectStorageAssetUrl(currentThumbnail, asset.previewUrl)
             ? ""
             : currentThumbnail,
+        );
+        setContent((currentContent) =>
+          removeProjectAssetReferencesFromMarkdown(
+            currentContent,
+            asset.previewUrl,
+          ),
         );
       }
       setNotice(`${asset.name} 파일을 삭제했습니다.`);
@@ -1214,14 +1243,14 @@ export function ProjectEditorForm({
   }
 
   /**
-   * 파일 목록 조회가 진행 중이거나 실패해 기존 파일의 임시 URL 여부를 확인할 수 없을 때는
+   * 파일 목록 조회가 진행 중이거나 실패해 첨부 파일·삭제·대표 이미지 상태를 확인할 수 없을 때는
    * 사용자 입력을 그대로 유지한 채 전체 저장·발행 전송을 보류한다.
    * @returns 저장 안전성이 확인되면 true, 보류가 필요하면 false
    */
   function ensureFilesSafetyVerifiedBeforeWrite(): boolean {
     if (filesLoadStateRef.current === "loading") {
       const message =
-        "기존 첨부 파일의 임시 주소 유입을 막기 위해 파일 목록 확인이 완료된 뒤 저장할 수 있습니다.";
+        "첨부 파일 목록 확인이 완료된 뒤 저장할 수 있습니다.";
       setNotice(message);
       setDialogError({
         action: "close",
@@ -1234,7 +1263,7 @@ export function ProjectEditorForm({
 
     if (filesLoadStateRef.current === "error") {
       const message =
-        "파일 목록을 확인하지 못한 상태에서는 임시 파일 주소 유입 여부를 검증할 수 없어 전체 저장을 보류합니다. 에셋 영역에서 파일 목록을 다시 불러온 뒤 저장해주세요.";
+        "첨부 파일 목록을 확인하지 못한 상태에서는 전체 저장을 보류합니다. 에셋 영역에서 파일 목록을 다시 불러온 뒤 저장해주세요.";
       setNotice(message);
       setDialogError({
         action: "close",
@@ -1257,6 +1286,7 @@ export function ProjectEditorForm({
       busyActionRef.current ||
       isSaving ||
       isUploading ||
+      isInsertingInlineImage ||
       deletingFileIdSetRef.current.size > 0
     ) {
       return;
@@ -1306,6 +1336,7 @@ export function ProjectEditorForm({
       busyActionRef.current ||
       isSaving ||
       isUploading ||
+      isInsertingInlineImage ||
       deletingFileIdSetRef.current.size > 0
     ) {
       return;
@@ -1564,16 +1595,24 @@ export function ProjectEditorForm({
               className="rounded-lg border border-amber-300 bg-amber-50 p-5 text-sm leading-6 text-amber-950"
             >
               <p className="font-extrabold">
-                임시 표시용 이미지 URL이 감지되어 원본 자동 덮어쓰기를 차단합니다
+                {originIssue === "thumbnail-deleted-asset" ||
+                originIssue === "content-deleted-asset"
+                  ? "이미 삭제된 프로젝트 파일 주소가 감지되어 저장을 차단합니다"
+                  : "임시 표시용 이미지 URL이 감지되어 원본 자동 덮어쓰기를 차단합니다"}
               </p>
               <p className="mt-1">
-                {originIssue === "thumbnail-ephemeral"
-                  ? "대표 이미지 주소에 브라우저 임시 주소(blob/data) 또는 본문·첨부용으로 업로드한 임시 파일 주소가 포함되어 있어 저장할 수 없습니다. 대표 이미지 파일 업로드를 사용하거나 유효한 이미지 주소를 지정해주세요."
-                  : originIssue === "description-ephemeral"
-                    ? "프로젝트 요약 설명에 만료되는 임시 파일 URL이 포함되어 있어 데이터 손실 방지를 위해 전체 저장을 중단합니다."
-                    : originIssue === "title-ephemeral" || originIssue === "tags-ephemeral"
-                      ? "제목 또는 태그에 만료되는 임시 파일 URL이 포함되어 있어 전체 저장을 중단합니다."
-                      : "본문에 만료되는 임시 이미지·파일 URL이 포함되어 있습니다. 본문 이미지 자동 갱신 계약이 확정되기 전에는 데이터 손실 방지를 위해 전체 저장을 중단합니다."}
+                {originIssue === "thumbnail-deleted-asset"
+                  ? "이미 삭제된 파일 주소는 대표 이미지로 저장할 수 없습니다. 새 대표 이미지를 업로드하거나 다른 주소를 입력해주세요."
+                  : originIssue === "content-deleted-asset"
+                    ? "본문에 이미 삭제된 프로젝트 파일 주소가 포함되어 있습니다. 해당 이미지 참조를 제거한 뒤 저장해주세요."
+                    : originIssue === "thumbnail-ephemeral"
+                      ? "대표 이미지 주소에 브라우저 임시 주소(blob/data) 또는 본문·첨부용으로 업로드한 임시 파일 주소가 포함되어 있어 저장할 수 없습니다. 대표 이미지 파일 업로드를 사용하거나 유효한 이미지 주소를 지정해주세요."
+                      : originIssue === "description-ephemeral"
+                        ? "프로젝트 요약 설명에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다."
+                        : originIssue === "title-ephemeral" ||
+                            originIssue === "tags-ephemeral"
+                          ? "제목 또는 태그에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다."
+                          : "본문에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장을 중단합니다. 이미지 삽입 버튼으로 파일을 업로드해주세요."}
               </p>
             </div>
           ) : null}
@@ -2161,7 +2200,12 @@ export function ProjectEditorForm({
               {mode === "create" ? (
                 <button
                   type="button"
-                  disabled={isSaving || isUploading || isDeletingAnyFile}
+                  disabled={
+                    isSaving ||
+                    isUploading ||
+                    isInsertingInlineImage ||
+                    isDeletingAnyFile
+                  }
                   onClick={() => void handleDraftSave()}
                   className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-slate-200 px-4 text-base font-bold text-slate-800 transition hover:bg-slate-300 disabled:opacity-50"
                 >
@@ -2172,7 +2216,12 @@ export function ProjectEditorForm({
 
               <button
                 type="submit"
-                disabled={isSaving || isUploading || isDeletingAnyFile}
+                disabled={
+                  isSaving ||
+                  isUploading ||
+                  isInsertingInlineImage ||
+                  isDeletingAnyFile
+                }
                 className="inline-flex h-14 w-full items-center justify-center gap-2 rounded-lg bg-main-10 px-4 text-base font-bold text-white shadow-sm transition hover:bg-main-11 disabled:opacity-50"
               >
                 {mode === "edit" ? (
