@@ -268,4 +268,12 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
     - **비차단 참고·후속 기록 항목 (`WARN`, 사용자 지침에 따라 코드 변경 없이 기록 유지):**
       - 선행 탭이 이미 Refresh 잠금을 해제한 뒤 `BroadcastChannel` 신호보다 다른 탭의 지연된 구 `401`이 먼저 처리되는 희소 타이밍에는 후행 탭도 `POST /api/auth/refresh`를 1회 더 호출할 수 있음.
       - `POST /api/auth/refresh` 성공 판정에 `success: true` 및 양의 안전 정수 `data.id`를 요구하므로 백엔드 응답 계약(`ApiResponseLoginResponse`)에서 해당 필드가 항상 포함되는지 실서버 통합 시 함께 확인한다.
-12. **12차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+12. **12차 독립 재검수 (`head eaf9c08`, 판정: `BLOCK` → 반영 완료):**
+    - **P1 (`BLOCK` 항목 반영 완료):**
+      - 요청 진행 중 인증 세대(`browserAuthEpoch`)가 바뀐 경우 이전 세대의 성공 응답을 호출자에게 그대로 반환하지 않고, 읽기 요청(`GET`/`HEAD`)은 최신 세대 쿠키로 1회 재조회한 응답을 반환하며 상태 변경 요청은 `401`로 중단하여 이메일 인증 화면(`VerifyEmailPage`) 등에 이전 계정 데이터가 반영되지 않게 차단함.
+      - 상대 탭의 `refresh-succeeded` 메시지 수신 시 해당 `tabId`의 활성 추적기 존재 여부와 시작 세대(`epochAtStart === browserAuthEpoch`) 일치를 확인하여, 계정 전환 이후 뒤늦게 도착한 이전 세션의 재발급 완료 신호를 무시함.
+      - `POST /api/auth/refresh` 응답 검증을 [api.md](../../api.md) 스키마(`ApiResponseLoginResponse`, `LoginResponse.id: int64`)와 완전히 정합시켜 모든 JSON 정수형 `id`(`Number.isInteger`)와 `success`/`data`/`id` 생략 응답(`204` 포함)을 수용하고, `data.id` 생략 시 `/api/users/me` 보조 조회로 계정 일치를 확인한 뒤 원래 요청을 정상 재시도함.
+    - **비차단 참고·후속 기록 항목 (`WARN`, 사용자 지침에 따라 코드 변경 없이 기록 유지):**
+      - Web Locks API를 지원하지 않는 비표준 브라우저 환경에서는 교차 탭 원자성 보장을 위해 보호 화면의 소유자 구속 쓰기 및 만료 쓰기 자동 재시도가 `401`로 제한됨(일반 Chrome·Edge·Firefox·Safari는 기본 지원).
+      - 마이페이지 초기 진입 시 SSR 소유자 미확정 상태에서 `router.refresh()` 호출 후 서버 응답 자체가 영구 미도달하는 극단적 장애에서는 확인 화면이 유지됨.
+13. **13차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

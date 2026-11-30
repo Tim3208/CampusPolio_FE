@@ -411,7 +411,7 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
       assert.equal(rawErrorRecovered.data?.recovered, true)
       assert.equal(calls.length, 3)
 
-      // 7. Refresh HTTP 200 응답에 명시적 success: true가 없는 빈 객체({})면 유효 재발급으로 인정하지 않고 원 요청을 재전송하지 않는다.
+      // 7. Refresh HTTP 200 응답이 비JSON(HTML 등)이거나 명시적 success: false면 유효 재발급으로 인정하지 않고 원 요청을 재전송하지 않는다.
       calls.length = 0
       events.length = 0
       globalThis.fetch = async (input, init) => {
@@ -426,7 +426,10 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         })
 
         if (url === authApiPaths.refresh) {
-          return jsonResponse(200, {})
+          return new Response("<html>Gateway</html>", {
+            headers: { "content-type": "text/html" },
+            status: 200,
+          })
         }
 
         return jsonResponse(401, {
@@ -1324,33 +1327,49 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       "GET /api/users/me",
     ])
 
-    // Refresh 응답이 204이거나 data.id가 누락된 200 응답이면 유효 재발급으로 인정하지 않고 재시도를 차단한다.
-    for (const invalidRefreshRes of [
-      () => new Response(null, { status: 204 }),
-      () => jsonResponse(200, { success: true }),
-    ]) {
-      const missingIdCalls: string[] = []
-      globalThis.fetch = async (input, init) => {
-        const url = String(input)
-        missingIdCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
-        if (url === authApiPaths.refresh) {
-          return invalidRefreshRes()
+    // OpenAPI 스키마상 허용되는 필드 생략 Refresh 응답(204, { success: true }, { data: { id: 9007199254740992 } } 등)도 /api/users/me 보조 조회로 정상 복구·재시도한다.
+    await withBrowserRuntime(async () => {
+      for (const minimalRefreshRes of [
+        () => new Response(null, { status: 204 }),
+        () => jsonResponse(200, { success: true }),
+        () => jsonResponse(200, { data: { id: 9007199254740992 } }),
+      ]) {
+        const minimalCalls: string[] = []
+        let refreshedMinimal = false
+        globalThis.fetch = async (input, init) => {
+          const url = String(input)
+          minimalCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+          if (url === authApiPaths.refresh) {
+            refreshedMinimal = true
+            return minimalRefreshRes()
+          }
+          if (url === "/api/users/me") {
+            return jsonResponse(200, {
+              data: {
+                email: "int64@syu.ac.kr",
+                id: 9007199254740992,
+                universityVerified: true,
+              },
+              success: true,
+            })
+          }
+          if (!refreshedMinimal) {
+            return jsonResponse(401, {
+              code: authErrorCodes.accessTokenExpired,
+              message: "만료됨",
+              success: false,
+            })
+          }
+          return jsonResponse(200, { data: { ok: true }, success: true })
         }
-        return jsonResponse(401, {
-          code: authErrorCodes.accessTokenExpired,
-          message: "만료됨",
-          success: false,
-        })
-      }
 
-      await assert.rejects(
-        () => apiRequest("/api/projects/1"),
-        (error: unknown) =>
-          error instanceof ApiError &&
-          error.message === "서버 응답 형식이 올바르지 않습니다."
-      )
-      assert.equal(missingIdCalls.length, 2)
-    }
+        const recoveredMinimal = await apiRequest<{ ok: boolean }>(
+          "/api/projects/1"
+        )
+        assert.equal(recoveredMinimal.data?.ok, true)
+        assert.equal(minimalCalls.includes("POST /api/auth/refresh"), true)
+      }
+    })
 
     // 멀티탭 동시 Refresh 경합: 상대 탭이 먼저 회전시켜 현재 탭 Refresh가 401을 받아도 상대 탭 refresh-succeeded 신호로 복구되어 재시도에 성공한다.
     await withBrowserRuntime(async () => {
@@ -2043,6 +2062,100 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           false,
           "계정 A에서 대기열에 들어간 탈퇴 요청이 계정 B 로그인 후 실행되어서는 안 됩니다."
         )
+
+        // 계정 B 로그인 이후 도착한 상대 탭의 지연 refresh-succeeded(계정 A) 메시지는 무시되며, 진행 중이던 구 세대 GET /api/users/me 응답도 새 세대 값으로 재조회되어 반환된다.
+        const staleEvents: string[] = []
+        const unsubStale = subscribeAuthSession((event) => {
+          staleEvents.push(
+            event.type === "cleared"
+              ? `cleared:${event.reason}`
+              : `${event.type}:${event.actorId ?? "none"}`
+          )
+        })
+        const stalePeerChannel = new BroadcastChannel("campuspolio:auth-session")
+        try {
+          let releaseOldMeQuery!: () => void
+          let meCallIndex = 0
+
+          globalThis.fetch = async (input) => {
+            const url = String(input)
+            if (url === "/api/users/me") {
+              meCallIndex += 1
+              if (meCallIndex === 1) {
+                await new Promise<void>((resolve) => {
+                  releaseOldMeQuery = resolve
+                })
+                return jsonResponse(200, {
+                  data: {
+                    email: "userA@syu.ac.kr",
+                    id: 1,
+                    universityVerified: true,
+                  },
+                  success: true,
+                })
+              }
+              return jsonResponse(200, {
+                data: {
+                  email: "userB@syu.ac.kr",
+                  id: 2,
+                  universityVerified: false,
+                },
+                success: true,
+              })
+            }
+
+            if (url === authApiPaths.login) {
+              return jsonResponse(200, {
+                data: {
+                  email: "userB@syu.ac.kr",
+                  id: 2,
+                  universityVerified: false,
+                },
+                success: true,
+              })
+            }
+
+            return jsonResponse(200, { data: { ok: true }, success: true })
+          }
+
+          stalePeerChannel.postMessage({
+            tabId: "stale-peer-tab",
+            type: "refresh-start",
+          })
+          await new Promise((resolve) => setTimeout(resolve, 15))
+
+          const inFlightOldMe = apiRequest<{
+            email: string
+            id: number
+            universityVerified: boolean
+          }>("/api/users/me")
+          await new Promise((resolve) => setTimeout(resolve, 15))
+
+          // 계정 B로 로그인 발생 -> 구 세대 refresh 추적기 폐기 및 세대 변경
+          await apiRequest(authApiPaths.login, {
+            body: { idToken: "token-b-fresh" },
+            method: "POST",
+          })
+          staleEvents.length = 0
+
+          // 뒤늦게 도착한 계정 A의 refresh-succeeded 신호는 현재 세대가 아니므로 무시된다.
+          stalePeerChannel.postMessage({
+            actorId: 1,
+            tabId: "stale-peer-tab",
+            type: "refresh-succeeded",
+          })
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          assert.deepEqual(staleEvents, [])
+
+          // 구 세대에서 출발했던 /api/users/me도 계정 A가 아닌 새 세대(계정 B) 응답을 반환한다.
+          releaseOldMeQuery()
+          const resolvedMe = await inFlightOldMe
+          assert.equal(resolvedMe.data?.id, 2)
+          assert.equal(resolvedMe.data?.universityVerified, false)
+        } finally {
+          stalePeerChannel.close()
+          unsubStale()
+        }
       })
     })
   })

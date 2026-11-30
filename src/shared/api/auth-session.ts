@@ -33,7 +33,7 @@ export type CrossTabAuthSyncMessage =
     }
   | {
       type: "refresh-succeeded"
-      actorId: number
+      actorId: number | null
       tabId: string
     }
   | {
@@ -76,12 +76,12 @@ function isBrowserRuntime(): boolean {
 }
 
 /**
- * 양수 정수 형태의 사용자 ID인지 검사한다.
+ * OpenAPI `int64` 사용자 ID(JSON 정수형 숫자)인지 검사한다.
  * @param value 검사할 값
- * @returns 유효한 양수 정수 사용자 ID 여부
+ * @returns 유효한 정수 사용자 ID 여부
  */
 function isValidActorId(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+  return typeof value === "number" && Number.isInteger(value)
 }
 
 /**
@@ -142,9 +142,14 @@ function parseCrossTabAuthSyncMessage(
     return { tabId: incomingTabId, type: "refresh-start" }
   }
 
-  if (record.type === "refresh-succeeded" && isValidActorId(record.actorId)) {
+  if (
+    record.type === "refresh-succeeded" &&
+    (record.actorId === null ||
+      record.actorId === undefined ||
+      isValidActorId(record.actorId))
+  ) {
     return {
-      actorId: record.actorId,
+      actorId: isValidActorId(record.actorId) ? record.actorId : null,
       tabId: incomingTabId,
       type: "refresh-succeeded",
     }
@@ -267,7 +272,7 @@ export type OutgoingCrossTabAuthMessage =
     }
   | {
       type: "refresh-succeeded"
-      actorId: number
+      actorId: number | null
     }
   | {
       type: "refresh-failed"
