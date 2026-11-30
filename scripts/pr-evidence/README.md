@@ -14,9 +14,11 @@ GitHub `Tim3208` 본인 작업에서 어떤 에이전트 앱(Antigravity, Claude
 | `npm run pr:evidence:upload` | `.pr-evidence-tmp/` 촬영물을 `pr-evidence` orphan 브랜치에 업로드하고 PR 마크다운 링크 출력 |
 | `npm run pr:evidence:prune` | 종료 후 보관 기간(기본 14일) 또는 상한(30개) 초과 폴더 정리 + `--compact` 히스토리 압축 |
 
-## Neon PR 작성 2가지 경로
+## Neon PR 작성 2가지 경로 (2층 구조 + 채팅 쉬운 요약)
 
-1. **Antigravity에서 Gemini 4 Neon 사용 가능 시:** 현 세션이 [PR 템플릿](../../.github/pull_request_template.md)과 `npm run pr:meta`를 바탕으로 음슴체/명사형 간결체 PR 본문을 직접 작성한다.
+- 모든 Draft PR 본문은 최상단 **`0. 한눈에 보기 (검수자 요약)`**(일상어·비기술 4항목)과 **`시각·동작 증빙`**을 펼치고, `1-6절 기술 상세`를 `<details>`로 접는 2층 구조를 따른다. 채팅창 최종 보고도 동일한 쉬운 요약 우선 원칙을 따른다.
+
+1. **Antigravity에서 Gemini 4 Neon 사용 가능 시:** 현 세션이 [PR 템플릿](../../.github/pull_request_template.md)과 `npm run pr:meta`를 바탕으로 2층 구조·음슴체/명사형 간결체 PR 본문을 직접 작성한다.
 2. **Antigravity 사용량 부족 또는 타 앱(Claude Code·Codex) 작업 시:**
    ```sh
    # (1) 작업 에이전트가 실행 — 전달 문구 파일 생성 + 클립보드 자동 복사 (+ 원하면 --open-gemini)
