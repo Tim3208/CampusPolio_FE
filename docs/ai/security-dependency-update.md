@@ -35,3 +35,24 @@ Node 24.22.1, npm 10.9.9, 변경 잠금 파일 SHA-256 `F814A10B680D012D22966F6C
 - 로컬 Next.js 검증 서버 실행은 자동 승인 검토에서 `blocked by policy`로 거부됐다. 구체적 거부 사유는 반환되지 않았다. 따라서 준비한 가짜 API 기반 프로젝트 저장과 로컬 Next 앱 전체의 브라우저 회귀는 실행하지 못했다.
 
 실제 서버·OAuth·운영 Sentry 대시보드는 검증하지 않았다. main에 아직 포함되지 않은 별도 Storybook 후속 작업의 결과도 이 검증에 포함하지 않는다.
+
+## 후속 보안 업데이트 — 2026-11-30 (`next` `16.4.6`)
+
+기준 `main` `7d7ff38`에서 재점검한 결과, 기존 개발용 `shadcn → deepmerge` low 3건은 더 이상 경고되지 않았고 `next@16.4.3`에 신규 moderate 권고 7건(`<=16.4.4` 영향)이 확인됐다.
+
+### 의존성 변경
+
+- `next`와 `eslint-config-next`를 각각 `16.4.3`에서 `16.4.6`으로 패치 업데이트했다(`@next/env`, `@next/eslint-plugin-next`, `@next/swc-*` 동반 갱신, 타 패키지 버전 변경 0건).
+- `@sentry/nextjs` `11.11.0`, `sharp`, `storybook` `10.6.3`, `shadcn` `4.23.0`은 유지했다.
+
+### 신규 7건 권고와 앱 적용 조건
+
+- **앱 기능 해당:** [GHSA-7qx7-33qx-rqx2](https://github.com/advisories/GHSA-7qx7-33qx-rqx2)(이미지 최적화 SVG 차단 우회) — 현재 앱은 Next 이미지 최적화를 사용한다.
+- **현재 코드 미사용 조건:** `use cache` / Cache Components 관련 4건([GHSA-mfr8-8qww-v76h](https://github.com/advisories/GHSA-mfr8-8qww-v76h), [GHSA-vc7v-qv4w-wrv8](https://github.com/advisories/GHSA-vc7v-qv4w-wrv8), [GHSA-rhh4-g77r-r9qj](https://github.com/advisories/GHSA-rhh4-g77r-r9qj), [GHSA-vvgp-ww4w-46vf](https://github.com/advisories/GHSA-vvgp-ww4w-46vf)), Edge runtime HttpOnly 쿠키 노출([GHSA-f3mh-rxg3-f5g2](https://github.com/advisories/GHSA-f3mh-rxg3-f5g2)), self-hosted 응답 포워딩([GHSA-pc58-hwjq-p385](https://github.com/advisories/GHSA-pc58-hwjq-p385)).
+
+### 검증 결과 및 이관 항목
+
+- `npm audit --omit=dev --json`: **0건** (`info 0 / low 0 / moderate 0 / high 0 / critical 0`).
+- `npm audit --json` (전체 의존성): **0건** (`info 0 / low 0 / moderate 0 / high 0 / critical 0`).
+- `npx tsc --noEmit --incremental false`, `npm run lint`, `npm run test:analytics`, `npm run test:contract`, `npm run test:storybook`, `npm run test:visual`, `npm run build`, `npm run build-storybook` 전체 회귀를 통과했다.
+- **미검증 및 이관:** 운영 Vercel `NEXT_PUBLIC_SENTRY_DSN` 실제 저장값 형식 및 Sentry 대시보드 수신은 배포 환경에서 별도 확인한다. 백엔드 연동 상태의 홈·상세·로그인/OAuth·프로젝트 저장 실서버 스모크 검증은 사용자 결정(2026-11-30)에 따라 [이슈 #34](https://github.com/Tim3208/CampusPolio_FE/issues/34) 실서버 통합 검증 범위로 이관한다.
