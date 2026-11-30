@@ -107,19 +107,49 @@ export const ImageRecovery: Story = {
     await expect(canvas.queryByText("이미지를 불러오지 못했어요")).not.toBeInTheDocument();
   },
 };
-export const QueryError: Story = {
-  args: { project: undefined, errorMessage: "프로젝트 조회에 실패했습니다." },
-  /** 실제 reload를 호출하지 않고 오류 문구·버튼·복귀 링크만 확인한다. */
+export const NetworkError: Story = {
+  args: {
+    project: undefined,
+    errorMessage: "네트워크 상태를 확인하고 잠시 후 다시 시도해 주세요.",
+  },
+  /** 연결 실패 시 기술 오류 대신 네트워크 안내·다시 시도·모음 링크를 확인한다. */
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(canvas.getByRole("heading", { name: "프로젝트를 불러오지 못했어요" })).toBeVisible();
-    await expect(canvas.getByText("프로젝트 조회에 실패했습니다.")).toBeVisible();
+    await expect(canvas.getByText("네트워크 상태를 확인하고 잠시 후 다시 시도해 주세요.")).toBeVisible();
+    await expect(canvas.queryByText(/fetch failed/i)).not.toBeInTheDocument();
     await expect(canvas.getByRole("button", { name: "다시 시도" })).toBeEnabled();
     await expect(canvas.getByRole("link", { name: "프로젝트 모음으로" })).toHaveAttribute("href", "/projects");
     await expect(detailReviewRequests).toHaveLength(0);
   },
 };
-export const MissingProject: Story = { args: { project: undefined } };
+export const QueryError: Story = {
+  args: {
+    project: undefined,
+    errorMessage: "일시적인 오류로 프로젝트를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
+  },
+  /** 실제 reload를 호출하지 않고 일반 조회 오류 문구·버튼·복귀 링크만 확인한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole("heading", { name: "프로젝트를 불러오지 못했어요" })).toBeVisible();
+    await expect(canvas.getByText("일시적인 오류로 프로젝트를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.")).toBeVisible();
+    await expect(canvas.queryByText(/fetch failed/i)).not.toBeInTheDocument();
+    await expect(canvas.getByRole("button", { name: "다시 시도" })).toBeEnabled();
+    await expect(canvas.getByRole("link", { name: "프로젝트 모음으로" })).toHaveAttribute("href", "/projects");
+    await expect(detailReviewRequests).toHaveLength(0);
+  },
+};
+export const MissingProject: Story = {
+  args: { project: undefined },
+  /** 404·없는 프로젝트 기본 안내와 회복 경로를 확인한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole("heading", { name: "프로젝트를 불러오지 못했어요" })).toBeVisible();
+    await expect(canvas.getByText("삭제되었거나 주소가 바뀌었을 수 있어요. 잠시 후 다시 시도해 주세요.")).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "다시 시도" })).toBeEnabled();
+    await expect(canvas.getByRole("link", { name: "프로젝트 모음으로" })).toHaveAttribute("href", "/projects");
+  },
+};
 export const KeyboardAndReviewHidden: Story = {
   args: { project: { ...detailProject, projectId: 9917 } },
   /** 키보드 탐색 시 모음·본문·자료 링크만 순서대로 잡히고 자료 링크 이후 Tab에서 리뷰 정지점 없이 상세 영역을 벗어나며 임의 프로젝트 ID에서도 리뷰 POST가 0회인지 확인한다. */

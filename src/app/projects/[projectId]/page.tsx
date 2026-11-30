@@ -2,7 +2,12 @@ import { headers } from "next/headers"
 import { notFound } from "next/navigation"
 
 import { getProject, type ProjectDetail } from "@/entities/project"
-import { ApiError, getServerAccessTokenHeaders } from "@/shared/api"
+import {
+  ApiError,
+  getServerAccessTokenHeaders,
+  logServerQueryError,
+  resolveServerQueryError,
+} from "@/shared/api"
 import { ProjectDetailPage } from "@/widgets/project"
 
 type PageProps = {
@@ -41,10 +46,15 @@ export default async function Page({ params }: PageProps) {
       notFound()
     }
 
-    errorMessage =
-      error instanceof Error
-        ? error.message
-        : "프로젝트 상세 정보를 불러오지 못했습니다."
+    const resolvedError = resolveServerQueryError(error, {
+      fallbackMessage:
+        "일시적인 오류로 프로젝트를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
+      forbiddenMessage: "이 프로젝트에 접근할 권한이 없어요.",
+      unauthorizedMessage:
+        "로그인이 필요한 프로젝트예요. 로그인 후 다시 시도해 주세요.",
+    })
+    logServerQueryError("project-detail", error, resolvedError)
+    errorMessage = resolvedError.message
   }
 
   return <ProjectDetailPage errorMessage={errorMessage} project={project} />

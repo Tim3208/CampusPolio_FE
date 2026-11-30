@@ -11,4 +11,12 @@ export {
   type MockProjectService,
   type MockSessionActor,
 } from "./mock-project-contract"
+export {
+  isNetworkFetchError,
+  logServerQueryError,
+  resolveServerQueryError,
+  type ServerQueryErrorInfo,
+  type ServerQueryErrorKind,
+  type ServerQueryErrorOptions,
+} from "./error-message"
 export { ApiError, type ApiResponse } from "./types"
