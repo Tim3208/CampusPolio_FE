@@ -56,12 +56,7 @@ import {
   type ProjectWritePayload,
 } from "@/entities/project";
 import { getCurrentUser, type User } from "@/entities/user";
-import {
-  ApiError,
-  registerMountedScreenOwner,
-  runWithVerifiedBrowserSessionActor,
-  seedBrowserAuthActor,
-} from "@/shared/api";
+import { ApiError } from "@/shared/api";
 import {
   appRoutes,
   getProjectDetailPath,
@@ -316,13 +311,6 @@ export function ProjectEditorForm({
   projectId,
 }: ProjectEditorFormProps) {
   const router = useRouter();
-  seedBrowserAuthActor(initialUser?.id);
-  useEffect(() => {
-    if (typeof initialUser?.id !== "number") {
-      return;
-    }
-    return registerMountedScreenOwner(initialUser.id);
-  }, [initialUser?.id]);
   const richEditorRef = useRef<RichMarkdownEditorHandle | null>(null);
   const assetInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -813,16 +801,6 @@ export function ProjectEditorForm({
   ]);
 
   /**
-   * SSR 초기 소유자(`initialUser.id`)가 전달된 편집 화면에서 소유자 확인과 쓰기 요청 전체를 단일 공유 잠금 안에서 실행한다.
-   * 사용자 확인 직후 첫 쓰기 사이에 다른 탭의 로그인이 끼어들어 타 계정 소유로 저장되는 경합을 차단한다.
-   * @param action 잠금 내부에서 실행할 쓰기 작업
-   * @returns 작업 결과
-   */
-  function withEditorOwnerSession<T>(action: () => Promise<T>): Promise<T> {
-    return runWithVerifiedBrowserSessionActor(initialUser?.id, action);
-  }
-
-  /**
    * 임시 프로젝트가 없으면 생성하고 진행 중인 생성 Promise를 공유해 중복 초안 생성을 막는다.
    * @returns 저장과 파일 업로드에 사용할 단일 프로젝트 ID
    */
@@ -1024,76 +1002,62 @@ export function ProjectEditorForm({
     let uploadedCount = 0;
 
     try {
-      const firstFileIssue = validateProjectUploadImageFile(nextFiles[0]);
-      if (firstFileIssue) {
-        setNotice(firstFileIssue.message);
-        return;
-      }
+      for (const file of nextFiles) {
+        const preflightIssue = validateProjectUploadImageFile(file);
 
-      let stoppedByPreflight = false;
-      await withEditorOwnerSession(async () => {
-        for (const file of nextFiles) {
-          const preflightIssue = validateProjectUploadImageFile(file);
-
-          if (preflightIssue) {
-            const prefix =
-              uploadedCount > 0
-                ? `앞선 ${uploadedCount}개 파일은 목록에 반영되었습니다. `
-                : "";
-            setNotice(`${prefix}${preflightIssue.message}`);
-            stoppedByPreflight = true;
-            return;
-          }
-
-          const targetProjectId = await ensureDraftProjectId();
-          const upload = await requestProjectFileUpload(
-            targetProjectId,
-            file,
-            purpose,
-          );
-          const asset: UploadedProjectAsset = {
-            contentType: file.type || "image/*",
-            fileId: upload.fileId,
-            name: file.name,
-            previewUrl: upload.fileUrl,
-            purpose,
-            size: file.size,
-          };
-
-          filesMutationSeqRef.current += 1;
-          deletedFileIdsRef.current.delete(upload.fileId);
-          setDeletedAssetUrls((current) =>
-            current.filter(
-              (url) => !isSameProjectStorageAssetUrl(url, upload.fileUrl),
-            ),
-          );
-          setUploadedAssets((currentAssets) => [...currentAssets, asset]);
-
-          if (purpose === "THUMBNAIL") {
-            setThumbnailPreviewAsset(asset);
-            // 업로드 대기 중 사용자가 대표 이미지 주소를 직접 수정하지 않은 경우에만 자동 반영한다.
-            if (thumbnailEditSeqRef.current === thumbnailEditSeqAtStart) {
-              setThumbnail(upload.fileUrl);
-              setFieldFeedback((current) =>
-                current?.field === "thumbnail" ? null : current,
-              );
-            }
-          } else {
-            registerNonThumbnailEphemeralUrls([upload.fileUrl]);
-            if (sourceLabel === "inline") {
-              setPendingInlineImages((current) => [
-                ...current,
-                { name: file.name, fileUrl: upload.fileUrl },
-              ]);
-            }
-          }
-
-          uploadedCount += 1;
+        if (preflightIssue) {
+          const prefix =
+            uploadedCount > 0
+              ? `앞선 ${uploadedCount}개 파일은 목록에 반영되었습니다. `
+              : "";
+          setNotice(`${prefix}${preflightIssue.message}`);
+          return;
         }
-      });
 
-      if (stoppedByPreflight) {
-        return;
+        const targetProjectId = await ensureDraftProjectId();
+        const upload = await requestProjectFileUpload(
+          targetProjectId,
+          file,
+          purpose,
+        );
+        const asset: UploadedProjectAsset = {
+          contentType: file.type || "image/*",
+          fileId: upload.fileId,
+          name: file.name,
+          previewUrl: upload.fileUrl,
+          purpose,
+          size: file.size,
+        };
+
+        filesMutationSeqRef.current += 1;
+        deletedFileIdsRef.current.delete(upload.fileId);
+        setDeletedAssetUrls((current) =>
+          current.filter(
+            (url) => !isSameProjectStorageAssetUrl(url, upload.fileUrl),
+          ),
+        );
+        setUploadedAssets((currentAssets) => [...currentAssets, asset]);
+
+        if (purpose === "THUMBNAIL") {
+          setThumbnailPreviewAsset(asset);
+          // 업로드 대기 중 사용자가 대표 이미지 주소를 직접 수정하지 않은 경우에만 자동 반영한다.
+          if (thumbnailEditSeqRef.current === thumbnailEditSeqAtStart) {
+            setThumbnail(upload.fileUrl);
+            setFieldFeedback((current) =>
+              current?.field === "thumbnail" ? null : current,
+            );
+          }
+        } else {
+          registerNonThumbnailEphemeralUrls([upload.fileUrl]);
+          if (sourceLabel === "inline") {
+            setPendingInlineImages((current) => [
+              ...current,
+              { name: file.name, fileUrl: upload.fileUrl },
+            ]);
+          }
+        }
+
+        uploadedCount += 1;
       }
 
       if (sourceLabel === "thumbnail") {
@@ -1216,7 +1180,7 @@ export function ProjectEditorForm({
     setNotice("");
 
     try {
-      await withEditorOwnerSession(() => deleteProjectFile(asset.fileId));
+      await deleteProjectFile(asset.fileId);
       filesMutationSeqRef.current += 1;
       deletedFileIdsRef.current.add(asset.fileId);
       setUploadedAssets((currentAssets) =>
@@ -1344,10 +1308,8 @@ export function ProjectEditorForm({
     setNotice("");
 
     try {
-      await withEditorOwnerSession(async () => {
-        const targetProjectId = await ensureDraftProjectId();
-        await updateProject(targetProjectId, payload, writeValidationOptions);
-      });
+      const targetProjectId = await ensureDraftProjectId();
+      await updateProject(targetProjectId, payload, writeValidationOptions);
       router.push(appRoutes.mypageProjects);
     } catch (error) {
       handleWriteFailure(error, "save");
@@ -1406,10 +1368,8 @@ export function ProjectEditorForm({
     setNotice("");
 
     try {
-      await withEditorOwnerSession(async () => {
-        const targetProjectId = await ensureDraftProjectId();
-        await publishProject(targetProjectId, payload, writeValidationOptions);
-      });
+      const targetProjectId = await ensureDraftProjectId();
+      await publishProject(targetProjectId, payload, writeValidationOptions);
       router.push(appRoutes.mypageProjects);
     } catch (error) {
       handleWriteFailure(error, "publish");
@@ -1457,15 +1417,13 @@ export function ProjectEditorForm({
         setSavingAction("verify-handoff");
 
         try {
-          await withEditorOwnerSession(async () => {
-            const ensuredId = await ensureDraftProjectId();
-            await updateProject(
-              ensuredId,
-              draftValidation.payload,
-              writeValidationOptions,
-            );
-            activeId = ensuredId;
-          });
+          const ensuredId = await ensureDraftProjectId();
+          await updateProject(
+            ensuredId,
+            draftValidation.payload,
+            writeValidationOptions,
+          );
+          activeId = ensuredId;
         } catch (error) {
           busyActionRef.current = false;
           setSavingAction(null);

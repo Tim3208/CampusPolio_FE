@@ -9,10 +9,6 @@ export {
 export {
   apiRequest,
   getBrowserRefreshSequence,
-  registerMountedScreenOwner,
-  runWithVerifiedBrowserSessionActor,
-  seedBrowserAuthActor,
-  verifyActiveBrowserSessionActor,
   type ApiRequestInit,
 } from "./client"
 export {

@@ -15,56 +15,24 @@ export type AuthSessionListener = (event: AuthSessionEvent) => void
 export type CrossTabAuthSyncMessage =
   | {
       type: "lifecycle-start"
-      tabId: string
     }
   | {
       type: "authenticated"
       actorId?: number | null
-      tabId: string
     }
   | {
       type: "cleared"
       reason: AuthSessionClearReason
-      tabId: string
-    }
-  | {
-      type: "refresh-start"
-      tabId: string
-    }
-  | {
-      type: "refresh-succeeded"
-      actorId: number | null
-      tabId: string
-    }
-  | {
-      type: "refresh-failed"
-      status: number | null
-      tabId: string
     }
 
 type CrossTabSyncHandler = (message: CrossTabAuthSyncMessage) => void
-type LocalAuthEventObserver = (event: AuthSessionEvent) => void
 
 const AUTH_BROADCAST_CHANNEL_NAME = "campuspolio:auth-session"
 
 const browserAuthListeners = new Set<AuthSessionListener>()
 let crossTabSyncHandler: CrossTabSyncHandler | null = null
-let localAuthEventObserver: LocalAuthEventObserver | null = null
 let activeBroadcastChannel: BroadcastChannel | null = null
 let activeBroadcastWindowRef: unknown = null
-let localTabId = createRandomTabId()
-
-/**
- * 현재 브라우저 탭 인스턴스를 식별할 임의 문자열을 생성한다.
- * @returns 탭 고유 식별자
- */
-function createRandomTabId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID()
-  }
-
-  return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-}
 
 /**
  * 현재 실행 환경이 브라우저 런타임인지 확인한다.
@@ -76,102 +44,43 @@ function isBrowserRuntime(): boolean {
 }
 
 /**
- * JavaScript 안전 정수 범위 내의 양수 사용자 ID인지 검사한다.
- * 안전 정수 범위 밖의 `int64` 값은 반올림 충돌로 서로 다른 계정이 같은 숫자로 비교될 수 있으므로 일치 증명용 ID로 인정하지 않는다.
- * @param value 검사할 값
- * @returns 유효한 양의 안전 정수 사용자 ID 여부
- */
-function isValidActorId(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
-}
-
-/**
  * 수신한 메시지가 유효한 멀티탭 인증 동기화 메시지인지 검증한다.
- * 테스트 코드 등에서 `tabId` 없이 보낸 외부 메시지도 호환 수용하되 자기 자신의 `tabId` 메시지는 제외한다.
+ * 토큰이나 민감정보는 포함하지 않고 이벤트 종류와 숫자형 사용자 ID만 허용한다.
  * @param data BroadcastChannel 메시지 데이터
- * @returns 정규화된 동기화 메시지 또는 무효 시 `null`
+ * @returns 유효한 동기화 메시지 여부
  */
-function parseCrossTabAuthSyncMessage(
+function isValidCrossTabAuthSyncMessage(
   data: unknown
-): CrossTabAuthSyncMessage | null {
+): data is CrossTabAuthSyncMessage {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
-    return null
+    return false
   }
 
   const record = data as Record<string, unknown>
-  const incomingTabId =
-    typeof record.tabId === "string" && record.tabId.length > 0
-      ? record.tabId
-      : "external-tab"
-
-  if (incomingTabId === localTabId) {
-    return null
-  }
 
   if (record.type === "lifecycle-start") {
-    return { tabId: incomingTabId, type: "lifecycle-start" }
+    return true
   }
 
   if (record.type === "authenticated") {
-    if (
-      record.actorId !== undefined &&
-      record.actorId !== null &&
-      !isValidActorId(record.actorId)
-    ) {
-      return null
-    }
-
-    return {
-      actorId: isValidActorId(record.actorId) ? record.actorId : null,
-      tabId: incomingTabId,
-      type: "authenticated",
-    }
-  }
-
-  if (
-    record.type === "cleared" &&
-    (record.reason === "session-expired" || record.reason === "logged-out")
-  ) {
-    return {
-      reason: record.reason,
-      tabId: incomingTabId,
-      type: "cleared",
-    }
-  }
-
-  if (record.type === "refresh-start") {
-    return { tabId: incomingTabId, type: "refresh-start" }
-  }
-
-  if (
-    record.type === "refresh-succeeded" &&
-    (record.actorId === null ||
+    return (
       record.actorId === undefined ||
-      isValidActorId(record.actorId))
-  ) {
-    return {
-      actorId: isValidActorId(record.actorId) ? record.actorId : null,
-      tabId: incomingTabId,
-      type: "refresh-succeeded",
-    }
+      record.actorId === null ||
+      typeof record.actorId === "number"
+    )
   }
 
-  if (
-    record.type === "refresh-failed" &&
-    (record.status === null || typeof record.status === "number")
-  ) {
-    return {
-      status: record.status,
-      tabId: incomingTabId,
-      type: "refresh-failed",
-    }
+  if (record.type === "cleared") {
+    return (
+      record.reason === "session-expired" || record.reason === "logged-out"
+    )
   }
 
-  return null
+  return false
 }
 
 /**
- * 같은 출처 탭 간 인증 세대·재발급 동기화를 위한 BroadcastChannel을 지연 생성한다.
+ * 같은 출처 탭 간 인증 세대 동기화를 위한 BroadcastChannel을 지연 생성한다.
  * Node 테스트 런타임에서 프로세스 종료가 지연되지 않도록 `unref()`가 있으면 함께 호출한다.
  * @returns 활성화된 BroadcastChannel 또는 미지원 환경 `null`
  */
@@ -195,35 +104,29 @@ function ensureBrowserBroadcastChannel(): BroadcastChannel | null {
     activeBroadcastChannel = null
   }
 
-  localTabId = createRandomTabId()
-
   try {
     const channel = new BroadcastChannel(AUTH_BROADCAST_CHANNEL_NAME)
     ;(channel as unknown as { unref?: () => void }).unref?.()
 
     channel.onmessage = (event: MessageEvent<unknown>) => {
-      if (!isBrowserRuntime()) {
+      if (!isBrowserRuntime() || !isValidCrossTabAuthSyncMessage(event.data)) {
         return
       }
 
-      const parsed = parseCrossTabAuthSyncMessage(event.data)
-      if (!parsed) {
-        return
-      }
+      crossTabSyncHandler?.(event.data)
 
-      crossTabSyncHandler?.(parsed)
-
-      if (parsed.type === "authenticated") {
+      if (event.data.type === "authenticated") {
         emitLocalBrowserAuthSessionEvent({
-          actorId: parsed.actorId ?? null,
+          actorId:
+            typeof event.data.actorId === "number" ? event.data.actorId : null,
           type: "authenticated",
         })
         return
       }
 
-      if (parsed.type === "cleared") {
+      if (event.data.type === "cleared") {
         emitLocalBrowserAuthSessionEvent({
-          reason: parsed.reason,
+          reason: event.data.reason,
           type: "cleared",
         })
       }
@@ -256,37 +159,13 @@ function emitLocalBrowserAuthSessionEvent(event: AuthSessionEvent): void {
   }
 }
 
-export type OutgoingCrossTabAuthMessage =
-  | {
-      type: "lifecycle-start"
-    }
-  | {
-      type: "authenticated"
-      actorId?: number | null
-    }
-  | {
-      type: "cleared"
-      reason: AuthSessionClearReason
-    }
-  | {
-      type: "refresh-start"
-    }
-  | {
-      type: "refresh-succeeded"
-      actorId: number | null
-    }
-  | {
-      type: "refresh-failed"
-      status: number | null
-    }
-
 /**
- * 다른 같은 출처 탭에 인증 세대·재발급 상태 변경 신호를 전파한다.
+ * 다른 같은 출처 탭에 인증 세대·상태 변경 신호를 전파한다.
  * 토큰·이메일 등 민감정보는 전송하지 않는다.
  * @param message 전파할 동기화 메시지
  */
 export function broadcastCrossTabAuthSync(
-  message: OutgoingCrossTabAuthMessage
+  message: CrossTabAuthSyncMessage
 ): void {
   const channel = ensureBrowserBroadcastChannel()
   if (!channel) {
@@ -294,25 +173,20 @@ export function broadcastCrossTabAuthSync(
   }
 
   try {
-    channel.postMessage({
-      ...message,
-      tabId: localTabId,
-    })
+    channel.postMessage(message)
   } catch {
     // 채널 전송이 차단된 환경에서도 현재 탭 동작은 그대로 유지한다.
   }
 }
 
 /**
- * 공통 API 클라이언트가 다른 탭의 동기화 메시지와 로컬 이벤트 발행을 수신하도록 핸들러를 등록한다.
- * @param handlers 멀티탭 메시지 및 로컬 이벤트 옵저버
+ * 공통 API 클라이언트가 다른 탭의 로그인·로그아웃·세션 만료 신호를 받아 인증 세대를 즉시 전환하도록 핸들러를 등록한다.
+ * @param handler 멀티탭 동기화 메시지 처리 콜백
  */
-export function registerCrossTabAuthSyncHandler(handlers: {
-  onCrossTabMessage: CrossTabSyncHandler
-  onLocalEvent?: LocalAuthEventObserver
-}): void {
-  crossTabSyncHandler = handlers.onCrossTabMessage
-  localAuthEventObserver = handlers.onLocalEvent ?? null
+export function registerCrossTabAuthSyncHandler(
+  handler: CrossTabSyncHandler
+): void {
+  crossTabSyncHandler = handler
   ensureBrowserBroadcastChannel()
 }
 
@@ -349,24 +223,17 @@ export function notifyAuthSessionAuthenticated(options?: {
     return
   }
 
-  const normalizedActorId = isValidActorId(options?.actorId)
-    ? options.actorId
-    : null
-  const event: AuthSessionEvent = {
-    actorId: normalizedActorId,
-    type: "authenticated",
-  }
-
-  localAuthEventObserver?.(event)
-
   if (options?.broadcast !== false) {
     broadcastCrossTabAuthSync({
-      actorId: normalizedActorId,
+      actorId: options?.actorId ?? null,
       type: "authenticated",
     })
   }
 
-  emitLocalBrowserAuthSessionEvent(event)
+  emitLocalBrowserAuthSessionEvent({
+    actorId: options?.actorId ?? null,
+    type: "authenticated",
+  })
 }
 
 /**
@@ -384,13 +251,6 @@ export function notifyAuthSessionCleared(
     return
   }
 
-  const event: AuthSessionEvent = {
-    reason,
-    type: "cleared",
-  }
-
-  localAuthEventObserver?.(event)
-
   if (options?.broadcast !== false) {
     broadcastCrossTabAuthSync({
       reason,
@@ -398,5 +258,8 @@ export function notifyAuthSessionCleared(
     })
   }
 
-  emitLocalBrowserAuthSessionEvent(event)
+  emitLocalBrowserAuthSessionEvent({
+    reason,
+    type: "cleared",
+  })
 }

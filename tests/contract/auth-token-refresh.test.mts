@@ -122,16 +122,14 @@ registerModuleHooks({
 const {
   ApiError,
   apiRequest,
-  registerMountedScreenOwner,
-  runWithVerifiedBrowserSessionActor,
   subscribeAuthSession,
-  verifyActiveBrowserSessionActor,
 } = await import("../../src/shared/api/index.ts")
 const {
   authApiPaths,
   authErrorCodes,
   isRefreshExcludedAuthPathname,
   isUnauthorizedAuthErrorCode,
+  isUnauthorizedStatusOrCode,
 } = await import("../../src/shared/config/index.ts")
 const { mapProjectEditorError } = await import(
   "../../src/features/project/project-editor/index.ts"
@@ -258,13 +256,7 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         }
 
         return jsonResponse(200, {
-          data: {
-            email: "student@syu.ac.kr",
-            id: 1,
-            ok: true,
-            universityVerified: true,
-            url,
-          },
+          data: { ok: true, url },
           success: true,
         })
       }
@@ -315,34 +307,33 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         fileName: "cover.png",
         size: "binary-image-payload".length,
       })
-      assert.equal(calls.length, 4)
+      assert.equal(calls.length, 3)
       assert.equal(calls[0].contentType, null)
-      assert.equal(calls[3].contentType, null)
+      assert.equal(calls[2].contentType, null)
 
-      // 4-A. 일반 204 No Content 엔드포인트(첨부 파일 삭제)는 만료 후 Refresh + 실시간 쿠키 주체 확인 + 1회 재시도로 정상 복구된다.
+      // 4. 일반 204 No Content 엔드포인트(첨부파일 삭제)는 만료 시 재시도하며, 회원 탈퇴(DELETE /api/users/me)는 수명주기 엔드포인트로서 자동 Refresh를 수행하지 않는다.
       calls.length = 0
       events.length = 0
       tokenState = "expired"
-      const fileDeleteRes = await apiRequest("/api/projects/files/501", {
+      const deleteFileRes = await apiRequest("/api/projects/files/501", {
         method: "DELETE",
       })
-      assert.deepEqual(fileDeleteRes, { success: true })
-      assert.equal(calls.length, 4)
-      assert.deepEqual(events, [])
+      assert.deepEqual(deleteFileRes, { success: true })
+      assert.equal(calls.length, 3)
 
-      // 4-B. 비가역 계정 수명주기 요청인 회원 탈퇴(DELETE /api/users/me)는 자동 Refresh/재시도 대상에서 제외되며, 유효 세션에서 성공 시 세션 해제 이벤트를 발행한다.
       calls.length = 0
-      events.length = 0
       tokenState = "expired"
       await assert.rejects(
-        () => apiRequest("/api/users/me", { method: "DELETE" }),
+        () =>
+          apiRequest("/api/users/me", {
+            method: "DELETE",
+          }),
         (err: unknown) =>
           err instanceof ApiError &&
           err.status === 401 &&
           err.code === authErrorCodes.accessTokenExpired
       )
       assert.equal(calls.length, 1)
-      assert.deepEqual(events, [])
 
       calls.length = 0
       tokenState = "valid"
@@ -350,7 +341,7 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         method: "DELETE",
       })
       assert.deepEqual(withdrawRes, { success: true })
-      assert.equal(calls.length, 2)
+      assert.equal(calls.length, 1)
       assert.deepEqual(events, ["cleared:logged-out"])
 
       // 5. 일회성 ReadableStream 본문은 첫 전송에서 소비되므로 자동 재시도하지 않는다.
@@ -411,7 +402,41 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
       assert.equal(rawErrorRecovered.data?.recovered, true)
       assert.equal(calls.length, 3)
 
-      // 7. Refresh HTTP 200 응답이 비JSON(HTML 등)이거나 명시적 success: false면 유효 재발급으로 인정하지 않고 원 요청을 재전송하지 않는다.
+      // 7. Refresh 응답은 OpenAPI(api.md) 허용 범위(204 또는 선택 필드 생략 JSON 객체)는 수용하되, 비JSON HTML 200이나 success: false 응답은 거부한다.
+      calls.length = 0
+      events.length = 0
+      let minimalRefreshDone = false
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        calls.push({
+          body: init?.body,
+          cache: init?.cache,
+          contentType: new Headers(init?.headers).get("content-type"),
+          credentials: init?.credentials,
+          method: (init?.method ?? "GET").toUpperCase(),
+          url,
+        })
+
+        if (url === authApiPaths.refresh) {
+          minimalRefreshDone = true
+          return jsonResponse(200, {})
+        }
+
+        if (!minimalRefreshDone) {
+          return jsonResponse(401, {
+            code: authErrorCodes.accessTokenExpired,
+            message: "Access Token 만료",
+            success: false,
+          })
+        }
+
+        return jsonResponse(200, { data: { ok: true }, success: true })
+      }
+
+      const minimalRecovered = await apiRequest<{ ok: boolean }>("/api/users/me")
+      assert.equal(minimalRecovered.data?.ok, true)
+      assert.equal(calls.length, 3)
+
       calls.length = 0
       events.length = 0
       globalThis.fetch = async (input, init) => {
@@ -426,7 +451,7 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         })
 
         if (url === authApiPaths.refresh) {
-          return new Response("<html>Gateway</html>", {
+          return new Response("<html>Gateway Login</html>", {
             headers: { "content-type": "text/html" },
             status: 200,
           })
@@ -643,12 +668,16 @@ test("5·6단계 비재발급 코드 분기: ACCESS_TOKEN_INVALID, AUTH_REQUIRED
     }
   })
 
-  // 에디터 오류 매퍼는 세분화된 4개 인증 코드 모두를 로그인 복귀 다이얼로그로 매핑한다.
+  // 에디터 오류 매퍼는 세분화된 4개 인증 코드 모두를 로그인 복귀 다이얼로그로 매핑하며, 5xx 장애는 401로 오분류하지 않는다.
   assert.equal(isUnauthorizedAuthErrorCode("ACCESS_TOKEN_EXPIRED"), true)
   assert.equal(isUnauthorizedAuthErrorCode("ACCESS_TOKEN_INVALID"), true)
   assert.equal(isUnauthorizedAuthErrorCode("AUTH_REQUIRED"), true)
   assert.equal(isUnauthorizedAuthErrorCode("UNAUTHORIZED"), true)
   assert.equal(isUnauthorizedAuthErrorCode("PROJECT_FORBIDDEN"), false)
+  assert.equal(isUnauthorizedStatusOrCode(401, undefined), true)
+  assert.equal(isUnauthorizedStatusOrCode(undefined, "AUTH_REQUIRED"), true)
+  assert.equal(isUnauthorizedStatusOrCode(503, "AUTH_REQUIRED"), false)
+  assert.equal(isUnauthorizedStatusOrCode(500, undefined), false)
 
   for (const code of [
     authErrorCodes.accessTokenExpired,
@@ -661,14 +690,13 @@ test("5·6단계 비재발급 코드 분기: ACCESS_TOKEN_INVALID, AUTH_REQUIRED
       "save"
     )
     assert.equal(mapped.dialog.action, "login")
-
-    // 5xx 서버 장애 응답에 인증 오류 코드 문자열이 섞여 있더라도 로그인 만료로 오판하지 않는다.
-    const mapped503 = mapProjectEditorError(
-      new ApiError("일시 장애", 503, { code, success: false }, code),
-      "save"
-    )
-    assert.equal(mapped503.dialog.action, "close")
   }
+
+  const mappedServerError = mapProjectEditorError(
+    new ApiError("서버 오류", 503, { code: "AUTH_REQUIRED", success: false }, "AUTH_REQUIRED"),
+    "save"
+  )
+  assert.equal(mappedServerError.dialog.action, "close")
 })
 
 test("7·8단계 Refresh 실패 분기: Refresh 401만 인증 상태를 1회 초기화하며, 네트워크 오류와 5xx는 초기화하지 않고 전파한다", async () => {
@@ -985,45 +1013,13 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
     )
     assert.deepEqual(abortCalls, ["GET /api/projects/1"])
 
-    // 9-C-2. 요청 시작 당시 확인된 사용자 ID가 없는 새 탭 상태(actorIdAtStart === null)에서 발생한 쓰기/삭제 요청은 미검증 세션으로 자동 재시도하지 않는다.
-    await withBrowserRuntime(async () => {
-      const unknownActorWriteCalls: string[] = []
-      globalThis.fetch = async (input, init) => {
-        unknownActorWriteCalls.push(
-          `${(init?.method ?? "GET").toUpperCase()} ${String(input)}`
-        )
-        return jsonResponse(401, {
-          code: authErrorCodes.accessTokenExpired,
-          message: "만료됨",
-          success: false,
-        })
-      }
-      await assert.rejects(
-        () =>
-          apiRequest("/api/profile", {
-            body: { nickname: "미확인주체쓰기" },
-            method: "PATCH",
-          }),
-        (error: unknown) => error instanceof ApiError && error.status === 401
-      )
-      assert.deepEqual(unknownActorWriteCalls, ["PATCH /api/profile"])
-    })
-
     // 9-D. Refresh 대기 도중 명시적 로그아웃이 시작되면 진행 중인 Refresh fetch가 즉시 abort되고 만료 전 쓰기 요청도 재전송하지 않는다.
     const logoutRaceCalls: string[] = []
     let capturedRefreshSignal: AbortSignal | null | undefined
 
     globalThis.fetch = async (input, init) => {
       const url = String(input)
-      const method = (init?.method ?? "GET").toUpperCase()
-      logoutRaceCalls.push(`${method} ${url}`)
-
-      if (url === "/api/users/me" && method === "GET") {
-        return jsonResponse(200, {
-          data: { email: "s@syu.ac.kr", id: 1, universityVerified: true },
-          success: true,
-        })
-      }
+      logoutRaceCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
 
       if (url === authApiPaths.logout) {
         return jsonResponse(200, { message: "로그아웃 완료", success: true })
@@ -1051,7 +1047,6 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       })
     }
 
-    await apiRequest("/api/users/me")
     const pendingWrite = apiRequest("/api/projects/77", {
       body: { title: "초안" },
       method: "PATCH",
@@ -1084,15 +1079,7 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
 
     globalThis.fetch = async (input, init) => {
       const url = String(input)
-      const method = (init?.method ?? "GET").toUpperCase()
-      switchCalls.push(`${method} ${url}`)
-
-      if (url === "/api/users/me" && method === "GET") {
-        return jsonResponse(200, {
-          data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
-          success: true,
-        })
-      }
+      switchCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
 
       if (url === authApiPaths.login) {
         return jsonResponse(200, {
@@ -1138,7 +1125,6 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       return jsonResponse(200, { data: { updated: true }, success: true })
     }
 
-    await apiRequest("/api/users/me")
     const userAWaitingRefresh = apiRequest("/api/profile", {
       body: { nickname: "계정A닉네임" },
       method: "PATCH",
@@ -1290,971 +1276,6 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       "PATCH /api/profile?actor-mismatch=1",
       "POST /api/auth/refresh",
     ])
-
-    // 회원탈퇴(DELETE /api/users/me)는 배타 잠금 내부에서 실시간 쿠키 주체(/api/users/me)를 먼저 대조하므로, 쿠키가 계정 B(2)로 바뀌었거나 만료된 경우 최초 DELETE 전송 자체를 차단한다.
-    const withdrawMismatchCalls: string[] = []
-    let currentWithdrawMeId = 1
-    globalThis.fetch = async (input, init) => {
-      const url = String(input)
-      const method = (init?.method ?? "GET").toUpperCase()
-      withdrawMismatchCalls.push(`${method} ${url}`)
-
-      if (url === "/api/users/me" && method === "GET") {
-        return jsonResponse(200, {
-          data: {
-            email: `user${currentWithdrawMeId}@syu.ac.kr`,
-            id: currentWithdrawMeId,
-            universityVerified: true,
-          },
-          success: true,
-        })
-      }
-
-      return new Response(null, { status: 204 })
-    }
-
-    await apiRequest("/api/users/me")
-    currentWithdrawMeId = 2
-    await assert.rejects(
-      () => apiRequest("/api/users/me", { method: "DELETE" }),
-      (error: unknown) =>
-        error instanceof ApiError &&
-        error.status === 401 &&
-        error.code === authErrorCodes.authRequired
-    )
-    assert.deepEqual(withdrawMismatchCalls, [
-      "GET /api/users/me",
-      "GET /api/users/me",
-    ])
-
-    // OpenAPI 스키마상 허용되는 필드 생략 Refresh 응답(204, { success: true }, { data: { id: 1 } } 등)도 /api/users/me 보조 조회로 정상 복구·재시도하며, 보조 /api/users/me가 401이어도 session-expired를 오발행하지 않는다.
-    await withBrowserRuntime(async () => {
-      for (const minimalRefreshRes of [
-        () => new Response(null, { status: 204 }),
-        () => jsonResponse(200, { success: true }),
-        () => jsonResponse(200, { data: { id: 1 } }),
-      ]) {
-        const minimalCalls: string[] = []
-        let refreshedMinimal = false
-        globalThis.fetch = async (input, init) => {
-          const url = String(input)
-          minimalCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
-          if (url === authApiPaths.refresh) {
-            refreshedMinimal = true
-            return minimalRefreshRes()
-          }
-          if (url === "/api/users/me") {
-            return jsonResponse(200, {
-              data: {
-                email: "student@syu.ac.kr",
-                id: 1,
-                universityVerified: true,
-              },
-              success: true,
-            })
-          }
-          if (!refreshedMinimal) {
-            return jsonResponse(401, {
-              code: authErrorCodes.accessTokenExpired,
-              message: "만료됨",
-              success: false,
-            })
-          }
-          return jsonResponse(200, { data: { ok: true }, success: true })
-        }
-
-        const recoveredMinimal = await apiRequest<{ ok: boolean }>(
-          "/api/projects/1"
-        )
-        assert.equal(recoveredMinimal.data?.ok, true)
-        assert.equal(minimalCalls.includes("POST /api/auth/refresh"), true)
-      }
-
-      // Refresh 자체는 204로 성공했으나 보조 GET /api/users/me가 401을 반환한 경우 session-expired를 오발행하지 않는다.
-      const fallbackMeEvents: string[] = []
-      const unsubFallbackMe = subscribeAuthSession((event) => {
-        fallbackMeEvents.push(
-          event.type === "cleared" ? `cleared:${event.reason}` : event.type
-        )
-      })
-      try {
-        globalThis.fetch = async (input) => {
-          const url = String(input)
-          if (url === authApiPaths.refresh) {
-            return new Response(null, { status: 204 })
-          }
-          if (url === "/api/users/me") {
-            return jsonResponse(401, {
-              code: authErrorCodes.authRequired,
-              message: "보조 조회 실패",
-              success: false,
-            })
-          }
-          return jsonResponse(401, {
-            code: authErrorCodes.accessTokenExpired,
-            message: "만료됨",
-            success: false,
-          })
-        }
-
-        await assert.rejects(
-          () => apiRequest("/api/projects/1"),
-          (error: unknown) => error instanceof ApiError && error.status === 502
-        )
-        assert.deepEqual(fallbackMeEvents, [])
-      } finally {
-        unsubFallbackMe()
-      }
-    })
-
-    // 멀티탭 동시 Refresh 경합: 상대 탭이 먼저 회전시켜 현재 탭 Refresh가 401을 받아도 상대 탭 refresh-succeeded 신호로 복구되어 재시도에 성공한다.
-    await withBrowserRuntime(async () => {
-      const raceEvents: string[] = []
-      const unsubRace = subscribeAuthSession((event) => {
-        raceEvents.push(
-          event.type === "cleared" ? `cleared:${event.reason}` : event.type
-        )
-      })
-      const peerChannel = new BroadcastChannel("campuspolio:auth-session")
-      try {
-        const rotationCalls: string[] = []
-        let peerRefreshed = false
-
-        globalThis.fetch = async (input, init) => {
-          const url = String(input)
-          const method = (init?.method ?? "GET").toUpperCase()
-          rotationCalls.push(`${method} ${url}`)
-
-          if (url === "/api/users/me" && method === "GET" && !peerRefreshed) {
-            return jsonResponse(401, {
-              code: authErrorCodes.accessTokenExpired,
-              message: "만료됨",
-              success: false,
-            })
-          }
-
-          if (url === authApiPaths.refresh) {
-            // 상대 탭이 동시에 refresh-start 후 refresh-succeeded로 토큰을 회전시킨 상황을 재현
-            peerChannel.postMessage({
-              tabId: "peer-tab-rotation",
-              type: "refresh-start",
-            })
-            await new Promise((resolve) => setTimeout(resolve, 15))
-            peerRefreshed = true
-            peerChannel.postMessage({
-              actorId: 1,
-              tabId: "peer-tab-rotation",
-              type: "refresh-succeeded",
-            })
-            await new Promise((resolve) => setTimeout(resolve, 15))
-            return jsonResponse(401, {
-              code: authErrorCodes.authRequired,
-              message: "이미 회전된 Refresh Token",
-              success: false,
-            })
-          }
-
-          return jsonResponse(200, {
-            data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
-            success: true,
-          })
-        }
-
-        const recoveredMe = await apiRequest<{ id: number }>("/api/users/me")
-        assert.equal(recoveredMe.data?.id, 1)
-        assert.deepEqual(raceEvents, [])
-        assert.deepEqual(rotationCalls, [
-          "GET /api/users/me",
-          "POST /api/auth/refresh",
-          "GET /api/users/me",
-        ])
-      } finally {
-        peerChannel.close()
-        unsubRace()
-      }
-    })
-
-    // 3개 이상 탭 경합: 탭 A가 503 일시 오류로 실패하더라도 탭 B의 진행 중 Refresh가 성공하면 현재 탭은 탭 B 결과를 기다려 정상 복구한다.
-    await withBrowserRuntime(async () => {
-      const multiPeerEvents: string[] = []
-      const unsubMultiPeer = subscribeAuthSession((event) => {
-        multiPeerEvents.push(
-          event.type === "cleared" ? `cleared:${event.reason}` : event.type
-        )
-      })
-      const peerChannel = new BroadcastChannel("campuspolio:auth-session")
-      try {
-        const multiPeerCalls: string[] = []
-        let peerBRefreshed = false
-
-        globalThis.fetch = async (input, init) => {
-          const url = String(input)
-          const method = (init?.method ?? "GET").toUpperCase()
-          multiPeerCalls.push(`${method} ${url}`)
-
-          if (url === "/api/users/me" && method === "GET" && !peerBRefreshed) {
-            return jsonResponse(401, {
-              code: authErrorCodes.accessTokenExpired,
-              message: "만료됨",
-              success: false,
-            })
-          }
-
-          if (url === authApiPaths.refresh) {
-            peerChannel.postMessage({
-              tabId: "peer-tab-a",
-              type: "refresh-start",
-            })
-            peerChannel.postMessage({
-              tabId: "peer-tab-b",
-              type: "refresh-start",
-            })
-            await new Promise((resolve) => setTimeout(resolve, 15))
-            // 탭 A가 먼저 503으로 실패
-            peerChannel.postMessage({
-              status: 503,
-              tabId: "peer-tab-a",
-              type: "refresh-failed",
-            })
-            // 탭 B는 잠시 뒤 성공적으로 회전 완료
-            setTimeout(() => {
-              peerBRefreshed = true
-              peerChannel.postMessage({
-                actorId: 1,
-                tabId: "peer-tab-b",
-                type: "refresh-succeeded",
-              })
-            }, 35)
-            return jsonResponse(401, {
-              code: authErrorCodes.authRequired,
-              message: "탭 B가 회전시킨 구 토큰",
-              success: false,
-            })
-          }
-
-          return jsonResponse(200, {
-            data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
-            success: true,
-          })
-        }
-
-        const recoveredMe = await apiRequest<{ id: number }>("/api/users/me")
-        assert.equal(recoveredMe.data?.id, 1)
-        assert.deepEqual(multiPeerEvents, [])
-        assert.deepEqual(multiPeerCalls, [
-          "GET /api/users/me",
-          "POST /api/auth/refresh",
-          "GET /api/users/me",
-        ])
-      } finally {
-        peerChannel.close()
-        unsubMultiPeer()
-      }
-    })
-
-    // BroadcastChannel 신호가 전혀 없거나 지연되더라도, Refresh 완료 직후 상대 탭이 쿠키를 계정 B(2)로 바꾼 경우 재시도 직전 /api/users/me 검증으로 쓰기 재전송을 차단한다.
-    await withBrowserRuntime(async () => {
-      const silentSwitchCalls: string[] = []
-      let cookieSwitchedAfterRefresh = false
-      let firstSilentPatch = true
-
-      globalThis.fetch = async (input, init) => {
-        const url = String(input)
-        const method = (init?.method ?? "GET").toUpperCase()
-        silentSwitchCalls.push(`${method} ${url}`)
-
-        if (url === "/api/users/me" && method === "GET") {
-          return jsonResponse(200, {
-            data: {
-              email: cookieSwitchedAfterRefresh
-                ? "userB@syu.ac.kr"
-                : "userA@syu.ac.kr",
-              id: cookieSwitchedAfterRefresh ? 2 : 1,
-              universityVerified: true,
-            },
-            success: true,
-          })
-        }
-
-        if (url === authApiPaths.refresh) {
-          // Refresh 자체는 계정 A(1)로 성공했으나 직후 재시도 전 다른 탭이 쿠키를 계정 B(2)로 교체한 상황
-          cookieSwitchedAfterRefresh = true
-          return jsonResponse(200, {
-            data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
-            success: true,
-          })
-        }
-
-        if (url === "/api/profile?silent-cookie-switch=1" && firstSilentPatch) {
-          firstSilentPatch = false
-          return jsonResponse(401, {
-            code: authErrorCodes.accessTokenExpired,
-            message: "계정 A 만료",
-            success: false,
-          })
-        }
-
-        return jsonResponse(200, { data: { updated: true }, success: true })
-      }
-
-      await apiRequest("/api/users/me")
-      await assert.rejects(
-        () =>
-          apiRequest("/api/profile?silent-cookie-switch=1", {
-            body: { nickname: "계정A작성값" },
-            method: "PATCH",
-          }),
-        (error: unknown) => error instanceof ApiError && error.status === 401
-      )
-      assert.deepEqual(silentSwitchCalls, [
-        "GET /api/users/me",
-        "PATCH /api/profile?silent-cookie-switch=1",
-        "POST /api/auth/refresh",
-        "GET /api/users/me",
-      ])
-
-      // 에디터 등 초기 소유자 ID가 고정된 화면에서 verifyActiveBrowserSessionActor(1) 호출 시 현재 쿠키가 계정 B(2)면 즉시 401로 차단한다.
-      await assert.rejects(
-        () => verifyActiveBrowserSessionActor(1),
-        (error: unknown) =>
-          error instanceof ApiError &&
-          error.status === 401 &&
-          error.code === authErrorCodes.authRequired
-      )
-
-      // runWithVerifiedBrowserSessionActor는 /api/users/me 확인부터 후속 쓰기 완료까지 공유 잠금을 유지하여 도중 로그인(배타 잠금)이 끼어들지 못하게 직렬화한다.
-      const lockOrder: string[] = []
-      let releaseDraftCreate!: () => void
-
-      globalThis.fetch = async (input, init) => {
-        const url = String(input)
-        const method = (init?.method ?? "GET").toUpperCase()
-        lockOrder.push(`start:${method} ${url}`)
-
-        if (url === "/api/users/me" && method === "GET") {
-          lockOrder.push("end:GET /api/users/me")
-          return jsonResponse(200, {
-            data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
-            success: true,
-          })
-        }
-
-        if (url === "/api/projects" && method === "POST") {
-          await new Promise<void>((resolve) => {
-            releaseDraftCreate = resolve
-          })
-          lockOrder.push("end:POST /api/projects")
-          return jsonResponse(200, {
-            data: { projectId: 777 },
-            success: true,
-          })
-        }
-
-        if (url === authApiPaths.login && method === "POST") {
-          lockOrder.push("end:POST /api/auth/login")
-          return jsonResponse(200, {
-            data: { email: "userC@syu.ac.kr", id: 3, universityVerified: true },
-            success: true,
-          })
-        }
-
-        return jsonResponse(200, { data: { ok: true }, success: true })
-      }
-
-      const verifiedWriteTask = runWithVerifiedBrowserSessionActor(
-        2,
-        async () => {
-          return apiRequest<{ projectId: number }>("/api/projects", {
-            body: { description: "", title: "계정B초안" },
-            method: "POST",
-          })
-        }
-      )
-
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      assert.deepEqual(lockOrder, [
-        "start:GET /api/users/me",
-        "end:GET /api/users/me",
-        "start:POST /api/projects",
-      ])
-
-      // 다른 컨텍스트의 로그인이 동시에 시작되어도 공유 잠금이 끝날 때까지 POST /api/auth/login fetch 자체는 실행되지 않는다.
-      const concurrentLoginTask = apiRequest(authApiPaths.login, {
-        body: { idToken: "user-c-token" },
-        method: "POST",
-      })
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      assert.equal(
-        lockOrder.includes("start:POST /api/auth/login"),
-        false,
-        "공유 잠금으로 보호되는 쓰기가 완료되기 전에는 배타 잠금 로그인 fetch가 실행되지 않아야 합니다."
-      )
-
-      releaseDraftCreate()
-      const [writeOut, loginOut] = await Promise.all([
-        verifiedWriteTask,
-        concurrentLoginTask,
-      ])
-      assert.equal(writeOut.data?.projectId, 777)
-      assert.equal(loginOut.success, true)
-      assert.deepEqual(lockOrder, [
-        "start:GET /api/users/me",
-        "end:GET /api/users/me",
-        "start:POST /api/projects",
-        "end:POST /api/projects",
-        "start:POST /api/auth/login",
-        "end:POST /api/auth/login",
-      ])
-
-      // Web Locks 미지원 환경에서는 잠금 없는 소유자 검증·쓰기 전송 및 쓰기 자동 Refresh 재시도를 모두 401로 차단한다(읽기 요청만 허용).
-      const originalLocksDescriptor = Object.getOwnPropertyDescriptor(
-        Object.getPrototypeOf(navigator),
-        "locks"
-      ) ?? Object.getOwnPropertyDescriptor(navigator, "locks")
-      Object.defineProperty(navigator, "locks", {
-        configurable: true,
-        value: undefined,
-      })
-      try {
-        const noLocksCalls: string[] = []
-        globalThis.fetch = async (input, init) => {
-          const url = String(input)
-          const method = (init?.method ?? "GET").toUpperCase()
-          noLocksCalls.push(`${method} ${url}`)
-          if (url === "/api/projects/first-write") {
-            return jsonResponse(200, { data: { saved: true }, success: true })
-          }
-          return jsonResponse(401, {
-            code: authErrorCodes.accessTokenExpired,
-            message: "만료됨",
-            success: false,
-          })
-        }
-
-        await assert.rejects(
-          () =>
-            runWithVerifiedBrowserSessionActor(3, () =>
-              apiRequest<{ saved: boolean }>("/api/projects/first-write", {
-                body: { title: "잠금없는첫쓰기차단" },
-                method: "POST",
-              })
-            ),
-          (error: unknown) =>
-            error instanceof ApiError &&
-            error.status === 401 &&
-            error.code === authErrorCodes.authRequired
-        )
-        assert.deepEqual(noLocksCalls, [])
-
-        await assert.rejects(
-          () =>
-            apiRequest("/api/profile?no-web-locks=1", {
-              body: { nickname: "잠금미지원" },
-              method: "PATCH",
-            }),
-          (error: unknown) => error instanceof ApiError && error.status === 401
-        )
-        await assert.rejects(
-          () => apiRequest("/api/users/me", { method: "DELETE" }),
-          (error: unknown) =>
-            error instanceof ApiError &&
-            error.status === 401 &&
-            error.code === authErrorCodes.authRequired
-        )
-        assert.deepEqual(noLocksCalls, ["PATCH /api/profile?no-web-locks=1"])
-      } finally {
-        if (originalLocksDescriptor) {
-          Object.defineProperty(navigator, "locks", originalLocksDescriptor)
-        } else {
-          Reflect.deleteProperty(navigator, "locks")
-        }
-      }
-
-      // 보호 화면 소유자(registerMountedScreenOwner)가 등록된 상태에서는 첫 쓰기 요청도 전송 전에 /api/users/me를 검증해 타 계정 쿠키로의 저장을 원천 차단한다.
-      await withBrowserRuntime(async () => {
-        const unregisterOwner = registerMountedScreenOwner(1)
-        const ownerGuardCalls: string[] = []
-        try {
-          globalThis.fetch = async (input, init) => {
-            const url = String(input)
-            const method = (init?.method ?? "GET").toUpperCase()
-            ownerGuardCalls.push(`${method} ${url}`)
-            if (url === "/api/users/me") {
-              return jsonResponse(200, {
-                data: {
-                  email: "userB@syu.ac.kr",
-                  id: 2,
-                  universityVerified: true,
-                },
-                success: true,
-              })
-            }
-            return jsonResponse(200, { data: { saved: true }, success: true })
-          }
-
-          await assert.rejects(
-            () =>
-              apiRequest("/api/profile", {
-                body: { nickname: "계정A프로필초안" },
-                method: "PATCH",
-              }),
-            (error: unknown) =>
-              error instanceof ApiError &&
-              error.status === 401 &&
-              error.code === authErrorCodes.authRequired
-          )
-          assert.deepEqual(ownerGuardCalls, ["GET /api/users/me"])
-        } finally {
-          unregisterOwner()
-        }
-      })
-
-      // 연속 수명주기 요청(선행 로그인 성공 직후 후행 로그아웃 500 실패)에서도 선행 로그인의 authenticated 이벤트가 누락되지 않고, 로그인 대기 중 발생한 401은 Refresh를 중복 실행하지 않는다.
-      await withBrowserRuntime(async () => {
-        const lifecycleEvents: string[] = []
-        const unsubLifecycle = subscribeAuthSession((event) => {
-          lifecycleEvents.push(
-            event.type === "cleared"
-              ? `cleared:${event.reason}`
-              : `${event.type}:${event.actorId ?? "none"}`
-          )
-        })
-        try {
-          const queuedCalls: string[] = []
-          let releaseLogin!: () => void
-
-          globalThis.fetch = async (input, init) => {
-            const url = String(input)
-            const method = (init?.method ?? "GET").toUpperCase()
-            queuedCalls.push(`${method} ${url}`)
-
-            if (url === authApiPaths.login) {
-              await new Promise<void>((resolve) => {
-                releaseLogin = resolve
-              })
-              return jsonResponse(200, {
-                data: {
-                  email: "userB@syu.ac.kr",
-                  id: 2,
-                  universityVerified: true,
-                },
-                success: true,
-              })
-            }
-
-            if (url === authApiPaths.logout) {
-              return jsonResponse(500, {
-                message: "일시적 서버 오류",
-                success: false,
-              })
-            }
-
-            if (url === "/api/projects/during-login") {
-              return jsonResponse(401, {
-                code: authErrorCodes.accessTokenExpired,
-                message: "이전 토큰 만료",
-                success: false,
-              })
-            }
-
-            return jsonResponse(200, { data: { ok: true }, success: true })
-          }
-
-          const loginTask = apiRequest(authApiPaths.login, {
-            body: { idToken: "token-b" },
-            method: "POST",
-          })
-          await new Promise((resolve) => setTimeout(resolve, 15))
-
-          // 로그인 응답 대기 중 발생한 만료 요청과 뒤이은 실패할 로그아웃 요청
-          const expiredDuringLoginTask = apiRequest(
-            "/api/projects/during-login"
-          )
-          const failingLogoutTask = apiRequest(authApiPaths.logout, {
-            method: "POST",
-          })
-          await new Promise((resolve) => setTimeout(resolve, 15))
-
-          releaseLogin()
-          await loginTask
-          await assert.rejects(() => expiredDuringLoginTask)
-          await assert.rejects(() => failingLogoutTask)
-
-          assert.deepEqual(lifecycleEvents, ["authenticated:2"])
-          assert.equal(
-            queuedCalls.includes("POST /api/auth/refresh"),
-            false,
-            "로그인 배타 잠금 진행 중 들어온 401은 Refresh 네트워크 요청을 전송하지 않아야 합니다."
-          )
-        } finally {
-          unsubLifecycle()
-        }
-      })
-
-      // 선행 탭이 Refresh 배타 잠금을 점유해 쿠키를 이미 갱신했고 BroadcastChannel 신호가 없더라도, 후행 탭은 잠금 해제 후 /api/users/me 확인으로 중복 POST /api/auth/refresh를 생략한다.
-      await withBrowserRuntime(async () => {
-        const contendedCalls: string[] = []
-        let cookieAlreadyRefreshedByPeer = false
-        let releasePeerRefreshLock!: () => void
-        let markPeerLockHeld!: () => void
-        const peerLockHeld = new Promise<void>((resolve) => {
-          markPeerLockHeld = resolve
-        })
-
-        const peerLockTask = navigator.locks.request(
-          "campuspolio:auth-refresh-lock",
-          { mode: "exclusive" },
-          () => {
-            markPeerLockHeld()
-            return new Promise<void>((resolve) => {
-              releasePeerRefreshLock = resolve
-            })
-          }
-        )
-        await peerLockHeld
-
-        globalThis.fetch = async (input, init) => {
-          const url = String(input)
-          const method = (init?.method ?? "GET").toUpperCase()
-          contendedCalls.push(`${method} ${url}`)
-
-          if (url === "/api/projects/contended" && !cookieAlreadyRefreshedByPeer) {
-            return jsonResponse(401, {
-              code: authErrorCodes.accessTokenExpired,
-              message: "만료됨",
-              success: false,
-            })
-          }
-
-          if (url === "/api/users/me" && method === "GET") {
-            return jsonResponse(200, {
-              data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
-              success: true,
-            })
-          }
-
-          return jsonResponse(200, { data: { recovered: true }, success: true })
-        }
-
-        const pendingContendedReq = apiRequest<{ recovered: boolean }>(
-          "/api/projects/contended"
-        )
-        await new Promise((resolve) => setTimeout(resolve, 15))
-        cookieAlreadyRefreshedByPeer = true
-        releasePeerRefreshLock()
-        await peerLockTask
-
-        const contendedOut = await pendingContendedReq
-        assert.equal(contendedOut.data?.recovered, true)
-        assert.deepEqual(contendedCalls, [
-          "GET /api/projects/contended",
-          "GET /api/users/me",
-          "GET /api/projects/contended",
-        ])
-
-        // 반대로 Refresh 잠금 경합 해제 후 확인용 /api/users/me가 AUTH_REQUIRED(401)를 반환하더라도 Refresh Token 확인 전에는 session-expired를 발행하지 않고 POST /api/auth/refresh로 정상 복구한다.
-        const contendedAuthReqEvents: string[] = []
-        const unsubContendedEvents = subscribeAuthSession((event) => {
-          contendedAuthReqEvents.push(
-            event.type === "cleared" ? `cleared:${event.reason}` : event.type
-          )
-        })
-        try {
-          let releaseSecondPeerLock!: () => void
-          let markSecondPeerHeld!: () => void
-          const secondPeerHeld = new Promise<void>((resolve) => {
-            markSecondPeerHeld = resolve
-          })
-          const secondPeerTask = navigator.locks.request(
-            "campuspolio:auth-refresh-lock",
-            { mode: "exclusive" },
-            () => {
-              markSecondPeerHeld()
-              return new Promise<void>((resolve) => {
-                releaseSecondPeerLock = resolve
-              })
-            }
-          )
-          await secondPeerHeld
-
-          const authReqProbeCalls: string[] = []
-          let refreshedAfterProbe = false
-          globalThis.fetch = async (input, init) => {
-            const url = String(input)
-            const method = (init?.method ?? "GET").toUpperCase()
-            authReqProbeCalls.push(`${method} ${url}`)
-
-            if (url === "/api/projects/probe-auth-req" && !refreshedAfterProbe) {
-              return jsonResponse(401, {
-                code: authErrorCodes.accessTokenExpired,
-                message: "만료됨",
-                success: false,
-              })
-            }
-
-            if (url === "/api/users/me" && !refreshedAfterProbe) {
-              return jsonResponse(401, {
-                code: authErrorCodes.authRequired,
-                message: "Access Token 쿠키 만료 삭제됨",
-                success: false,
-              })
-            }
-
-            if (url === authApiPaths.refresh) {
-              refreshedAfterProbe = true
-              return jsonResponse(200, {
-                data: {
-                  email: "userA@syu.ac.kr",
-                  id: 1,
-                  universityVerified: true,
-                },
-                success: true,
-              })
-            }
-
-            return jsonResponse(200, { data: { ok: true }, success: true })
-          }
-
-          const probeRecoveryTask = apiRequest<{ ok: boolean }>(
-            "/api/projects/probe-auth-req"
-          )
-          await new Promise((resolve) => setTimeout(resolve, 15))
-          releaseSecondPeerLock()
-          await secondPeerTask
-
-          const probeOut = await probeRecoveryTask
-          assert.equal(probeOut.data?.ok, true)
-          assert.deepEqual(contendedAuthReqEvents, [])
-          assert.deepEqual(authReqProbeCalls, [
-            "GET /api/projects/probe-auth-req",
-            "GET /api/users/me",
-            "POST /api/auth/refresh",
-            "GET /api/projects/probe-auth-req",
-          ])
-        } finally {
-          unsubContendedEvents()
-        }
-
-        // 계정 A(1) 화면에서 요청한 회원탈퇴가 배타 잠금 대기 중일 때 화면이 언마운트되고 계정 B(2) 로그인이 먼저 완료되면, 대기 중이던 탈퇴 요청은 호출 시점 소유자(1)와 불일치하여 B 계정에 절대 전송되지 않는다.
-        const unregisterAccountA = registerMountedScreenOwner(1)
-        const queuedWithdrawCalls: string[] = []
-        let releaseBlockingLogin!: () => void
-        let currentServerUserId = 1
-
-        globalThis.fetch = async (input, init) => {
-          const url = String(input)
-          const method = (init?.method ?? "GET").toUpperCase()
-          queuedWithdrawCalls.push(`${method} ${url}`)
-
-          if (url === authApiPaths.login) {
-            await new Promise<void>((resolve) => {
-              releaseBlockingLogin = resolve
-            })
-            currentServerUserId = 2
-            return jsonResponse(200, {
-              data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
-              success: true,
-            })
-          }
-
-          if (url === "/api/users/me" && method === "GET") {
-            return jsonResponse(200, {
-              data: {
-                email: `user${currentServerUserId}@syu.ac.kr`,
-                id: currentServerUserId,
-                universityVerified: true,
-              },
-              success: true,
-            })
-          }
-
-          return new Response(null, { status: 204 })
-        }
-
-        const loginBlockingTask = apiRequest(authApiPaths.login, {
-          body: { idToken: "token-b" },
-          method: "POST",
-        })
-        await new Promise((resolve) => setTimeout(resolve, 15))
-
-        // 계정 A 화면에서 탈퇴 클릭 -> 배타 잠금 대기열 진입 직후 계정 A 화면 언마운트
-        const queuedWithdrawFromA = apiRequest("/api/users/me", {
-          method: "DELETE",
-        })
-        unregisterAccountA()
-
-        releaseBlockingLogin()
-        await loginBlockingTask
-
-        await assert.rejects(
-          () => queuedWithdrawFromA,
-          (error: unknown) =>
-            error instanceof ApiError &&
-            error.status === 401 &&
-            error.code === authErrorCodes.authRequired
-        )
-        assert.equal(
-          queuedWithdrawCalls.includes("DELETE /api/users/me"),
-          false,
-          "계정 A에서 대기열에 들어간 탈퇴 요청이 계정 B 로그인 후 실행되어서는 안 됩니다."
-        )
-
-        // 계정 B 로그인 이후 도착한 상대 탭의 지연 refresh-succeeded(계정 A) 메시지는 무시되며, 진행 중이던 구 세대 GET /api/users/me 응답도 새 세대 값으로 재조회되어 반환된다.
-        const staleEvents: string[] = []
-        const unsubStale = subscribeAuthSession((event) => {
-          staleEvents.push(
-            event.type === "cleared"
-              ? `cleared:${event.reason}`
-              : `${event.type}:${event.actorId ?? "none"}`
-          )
-        })
-        const stalePeerChannel = new BroadcastChannel("campuspolio:auth-session")
-        try {
-          let releaseOldMeQuery!: () => void
-          let meCallIndex = 0
-
-          globalThis.fetch = async (input) => {
-            const url = String(input)
-            if (url === "/api/users/me") {
-              meCallIndex += 1
-              if (meCallIndex === 1) {
-                await new Promise<void>((resolve) => {
-                  releaseOldMeQuery = resolve
-                })
-                return jsonResponse(200, {
-                  data: {
-                    email: "userA@syu.ac.kr",
-                    id: 1,
-                    universityVerified: true,
-                  },
-                  success: true,
-                })
-              }
-              return jsonResponse(200, {
-                data: {
-                  email: "userB@syu.ac.kr",
-                  id: 2,
-                  universityVerified: false,
-                },
-                success: true,
-              })
-            }
-
-            if (url === authApiPaths.login) {
-              return jsonResponse(200, {
-                data: {
-                  email: "userB@syu.ac.kr",
-                  id: 2,
-                  universityVerified: false,
-                },
-                success: true,
-              })
-            }
-
-            return jsonResponse(200, { data: { ok: true }, success: true })
-          }
-
-          stalePeerChannel.postMessage({
-            tabId: "stale-peer-tab",
-            type: "refresh-start",
-          })
-          await new Promise((resolve) => setTimeout(resolve, 15))
-
-          const inFlightOldMe = apiRequest<{
-            email: string
-            id: number
-            universityVerified: boolean
-          }>("/api/users/me")
-          await new Promise((resolve) => setTimeout(resolve, 15))
-
-          // 계정 B로 로그인 발생 -> 구 세대 refresh 추적기 폐기 및 세대 변경
-          await apiRequest(authApiPaths.login, {
-            body: { idToken: "token-b-fresh" },
-            method: "POST",
-          })
-          staleEvents.length = 0
-
-          // 뒤늦게 도착한 계정 A의 refresh-succeeded 신호는 현재 세대가 아니므로 무시된다.
-          stalePeerChannel.postMessage({
-            actorId: 1,
-            tabId: "stale-peer-tab",
-            type: "refresh-succeeded",
-          })
-          await new Promise((resolve) => setTimeout(resolve, 20))
-          assert.deepEqual(staleEvents, [])
-
-          // 구 세대에서 출발했던 /api/users/me는 3번째 요청을 보내거나 타 계정 데이터를 섞어 반환하지 않고 409 예외로 안전하게 폐기된다.
-          releaseOldMeQuery()
-          await assert.rejects(
-            () => inFlightOldMe,
-            (error: unknown) =>
-              error instanceof ApiError && error.status === 409
-          )
-          assert.equal(meCallIndex, 1)
-        } finally {
-          stalePeerChannel.close()
-          unsubStale()
-        }
-
-        // 안전 정수 범위를 초과한 소유자 ID(9007199254740992)가 전달되거나 학교 이메일 인증 ?userId=1 요청과 현재 쿠키 사용자(2)가 다르면 fail-closed(401)로 즉시 차단한다.
-        const unsafeGuardCalls: string[] = []
-        globalThis.fetch = async (input, init) => {
-          const url = String(input)
-          const method = (init?.method ?? "GET").toUpperCase()
-          unsafeGuardCalls.push(`${method} ${url}`)
-          if (url === "/api/users/me") {
-            return jsonResponse(200, {
-              data: { email: "userB@syu.ac.kr", id: 2, universityVerified: false },
-              success: true,
-            })
-          }
-          return jsonResponse(200, { data: { ok: true }, success: true })
-        }
-
-        await assert.rejects(
-          () =>
-            runWithVerifiedBrowserSessionActor(9007199254740992, () =>
-              apiRequest("/api/projects", {
-                body: { description: "", title: "비안전ID차단" },
-                method: "POST",
-              })
-            ),
-          (error: unknown) => error instanceof ApiError && error.status === 401
-        )
-        assert.deepEqual(unsafeGuardCalls, [])
-
-        const unregisterUnsafe = registerMountedScreenOwner(9007199254740992)
-        try {
-          await assert.rejects(
-            () =>
-              apiRequest("/api/profile", {
-                body: { nickname: "비안전ID프로필차단" },
-                method: "PATCH",
-              }),
-            (error: unknown) => error instanceof ApiError && error.status === 401
-          )
-        } finally {
-          unregisterUnsafe()
-        }
-        assert.deepEqual(unsafeGuardCalls, [])
-
-        // 학교 이메일 발송(?userId=1) 요청 시 현재 쿠키 세션이 계정 B(2)면 전송 전에 401로 차단된다.
-        await assert.rejects(
-          () =>
-            apiRequest("/api/auth/email/send?userId=1", {
-              body: { email: "userA@syu.ac.kr" },
-              method: "POST",
-            }),
-          (error: unknown) => error instanceof ApiError && error.status === 401
-        )
-        assert.equal(
-          unsafeGuardCalls.some((entry: string) =>
-            entry.startsWith("POST /api/auth/email/")
-          ),
-          false
-        )
-      })
-    })
   })
 })
 

@@ -40,11 +40,11 @@ export function isUnauthorizedAuthErrorCode(
 }
 
 /**
- * HTTP 상태 코드와 오류 코드를 함께 확인해 로그인 필요(401) 상태인지 판별한다.
- * 서버 5xx나 403·404 등 비-401 HTTP 오류에 인증 코드 문자열이 섞여 있더라도 로그인 만료로 오판하지 않는다.
- * @param status HTTP 상태 코드(생략 가능)
- * @param code 서버 응답 오류 코드(생략 가능)
- * @returns 로그인 안내 대상 여부
+ * HTTP 상태 코드와 오류 코드를 함께 검사해 실제 인증 필요(`401`) 상태인지 판별한다.
+ * `5xx` 등 비-401 HTTP 상태가 명시된 응답은 인증 코드 문자열이 섞여 있더라도 로그인 만료로 오판하지 않는다.
+ * @param status HTTP 상태 코드 (`undefined`면 코드만으로 판별)
+ * @param code 서버 오류 코드
+ * @returns 인증 필요 오류 여부
  */
 export function isUnauthorizedStatusOrCode(
   status: number | undefined,
@@ -54,7 +54,7 @@ export function isUnauthorizedStatusOrCode(
     return true
   }
 
-  if (status !== undefined && status !== 200) {
+  if (typeof status === "number") {
     return false
   }
 
