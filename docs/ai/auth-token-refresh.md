@@ -68,14 +68,17 @@ sequenceDiagram
 2. **최대 1회 재시도 및 재귀 차단:**
    - 단일 HTTP/Mock 실행 함수(`executeSingleApiRequest`)와 외부 `apiRequest`를 분리한다.
    - Refresh 요청 자체와 Refresh 성공 후의 재시도 호출은 모두 `executeSingleApiRequest`를 직접 호출하므로, 재시도 응답에서 다시 `401 ACCESS_TOKEN_EXPIRED`가 반환되더라도 두 번째 Refresh나 재귀 호출이 구조적으로 발생할 수 없다.
-3. **인증 엔드포인트 자동 재발급 제외 (pathname 기준):**
-   - `new URL(path, "https://campus-polio.local").pathname`에서 끝 슬래시를 정규화한 뒤 다음 경로는 query string 유무와 무관하게 자동 재발급 대상에서 제외한다:
+3. **인증 및 계정 수명주기 엔드포인트 자동 재발급 제외 (pathname 기준):**
+   - `new URL(path, "https://campus-polio.local").pathname`에서 끝 슬래시를 정규화한 뒤 다음 경로는 query string 유무와 무관하게 자동 재발급·자동 재전송 대상에서 제외한다:
      - `/api/auth/login`
      - `/api/auth/refresh`
      - `/api/auth/logout`
-   - 반면 `/api/auth/email/send`, `/api/auth/email/verify`, `/api/auth/email/resend`는 로그인된 사용자의 `accessToken`을 사용하는 학교 이메일 인증 작업이므로 만료 시 자동 재발급 대상에 포함한다.
-4. **세션 세대·멀티탭 격리(`browserAuthEpoch`, `BroadcastChannel`, 사용자 ID 대조) 및 진행 중 Refresh 취소:**
+     - `DELETE /api/users/me` (비가역 회원탈퇴 수명주기 요청 — 만료 상태에서 백그라운드 자동 탈퇴 재전송을 막고 사용자에게 재확인/재시도를 요구함)
+   - 반면 `/api/auth/email/send`, `/api/auth/email/verify`, `/api/auth/email/resend` 및 일반 리소스 `DELETE`(예: 첨부 파일 삭제)는 로그인된 사용자의 `accessToken`을 사용하는 작업이므로 만료 시 자동 재발급 대상에 포함한다.
+4. **세션 세대·멀티탭 격리(`browserAuthEpoch`, `BroadcastChannel`, Web Locks, 사용자 ID 대조) 및 진행 중 Refresh 취소:**
    - 로그인(`POST /api/auth/login`), 로그아웃(`POST /api/auth/logout`), 회원탈퇴(`DELETE /api/users/me`), 그리고 Refresh `401` 세션 만료가 발생할 때마다 현재 탭의 `browserAuthEpoch`를 증가시키고 `activeBrowserRefreshAbortController.abort()`로 진행 중인 `POST /api/auth/refresh` 요청을 취소하며, `BroadcastChannel("campuspolio:auth-session")`로 같은 출처의 다른 탭에도 세대 전환 신호(토큰·개인정보 미포함)를 즉시 전파한다.
+   - 멀티탭 동시성 경합을 막기 위해 Web Locks API(`navigator.locks` 지원 브라우저)로 로그인·로그아웃·탈퇴 수명주기 요청에는 `"exclusive"` 락을, 비-읽기 재시도 직전에는 `"shared"` 락과 매크로태스크 큐 비우기(`setTimeout(..., 0)`)를 적용하여 상대 탭의 쿠키 전환과 `BroadcastChannel` 메시지가 재전송 `fetch` 이전에 반드시 반영되게 한다.
+   - 탭 간 동시 Refresh 조율(`remoteRefreshTrackers`)은 단일 전역 슬롯이 아니라 발신 `tabId`별 `Map`으로 추적하여, 3개 이상 탭 중 한 탭이 `503` 등으로 실패하더라도 다른 탭에서 진행 중인 정상 Refresh 완료 신호를 놓치지 않게 한다.
    - 또한 `GET /api/users/me`, `POST /api/auth/login`, `POST /api/auth/refresh` 응답의 숫자형 사용자 ID(`data.id`)를 메모리에서 대조하여, `BroadcastChannel`을 사용할 수 없는 환경에서 다른 컨텍스트가 계정을 바꿨더라도 `refreshedActorId !== actorBeforeRefresh`이면 즉시 세대를 전환해 이전 계정의 요청이 새 계정으로 재전송되는 현상을 이중 차단한다.
    - 같은 `browserAuthEpoch` 안에서 동시에 출발한 요청 중 두 번째 `401`이 첫 Refresh `200` 완료 직후 도착하면 `completedBrowserRefreshSeq > refreshSeqAtStart`로 중복 Refresh 없이 1회만 재시도하고, 반대로 첫 Refresh가 `401`로 실패해 세대가 이미 증가한 경우에는 뒤늦게 도착한 구 세대 `401`이 중복 Refresh나 중복 만료 이벤트를 일으키지 않게 차단한다.
    - `success` 필드가 없는 비정상 HTTP 오류(예: `401 {"code":"ACCESS_TOKEN_EXPIRED"}`)에서도 최상위 `code`·`message`를 보존하고, `POST /api/auth/refresh`의 HTTP `200` 응답은 `204` 또는 명시적 `success: true` wrapper가 없으면 형식 오류(`ApiError`)로 거부한다. 내장 Mock의 Server Action 경로에서도 취소 신호(`signal.aborted`)와 세대 일치 여부를 확인한 뒤에만 브라우저 쿠키를 갱신한다.
@@ -92,7 +95,7 @@ sequenceDiagram
      - **`ProjectEditor` (`editor-error.ts`, `project-editor-form.tsx`):** 작성 중인 초안 유실을 막기 위해 페이지 이동 없이 기존의 `"로그인이 필요합니다"` 대화상자(`next` 복귀 경로 유지)를 그대로 표시한다.
      - **`ProfileSettingsForm`:** 저장 중 Refresh `401` 발생 시 입력한 닉네임·소개글을 보존한 채 401 안내 문구를 표시한다.
      - **`VerifyEmailPage`:** `status === 401`일 때만 `next` 경로를 보존해 `/login`으로 이동하고, Refresh `5xx`/네트워크 오류 시에는 현재 화면을 유지하며 `"다시 불러오기"` 복구 버튼을 제공한다.
-     - **`MypageAuthGate` (`src/widgets/mypage/ui/mypage-auth-gate.tsx`):** 초기 사용자 확인 시 `accessToken`이 만료되어 있으면 자동 Refresh 후 정상 진입한다. 초기 확인 중 최종 `401` 또는 명시적 로그아웃(`reason === "logged-out"`) 시에는 진행 중 조회 시퀀스를 무효화하고 본문을 닫은 뒤 `/login?next=...`로 이동한다. 반면 이미 본문이 열린 상태(`allowed`)에서 화면 내 저장 도중 Refresh `401`(`reason === "session-expired"`)이 발생하면 `ProfileSettingsForm` 등의 작성 중 입력과 오류 안내가 유실되지 않도록 본문을 유지한 채 상단에 재로그인 안내 배너(`다시 로그인하기` 링크)를 표시하며, 이후 다른 탭 등에서 `authenticated` 이벤트가 전파되면 배너를 해제하거나 초기 확인 재조회를 수행한다. `5xx`/네트워크 오류 시에는 일시 오류 안내와 `"다시 시도"` 버튼을 표시한다.
+     - **`MypageAuthGate` (`src/widgets/mypage/ui/mypage-auth-gate.tsx`):** 초기 사용자 확인 시 `accessToken`이 만료되어 있으면 자동 Refresh 후 정상 진입하며, SSR 단계에서 만료로 비어 있던 서버 데이터를 채우기 위해 `router.refresh()`를 함께 호출한다. 초기 확인 중 최종 `401` 또는 명시적 로그아웃(`reason === "logged-out"`) 시에는 진행 중 조회 시퀀스를 무효화하고 본문을 닫은 뒤 `/login?next=...`로 이동한다. 이미 본문이 열린 상태(`allowed`)에서 화면 내 저장 도중 Refresh `401`(`reason === "session-expired"`)이 발생하면 `ProfileSettingsForm` 등의 작성 중 입력과 오류 안내가 유실되지 않도록 본문을 유지한 채 상단에 재로그인 안내 배너(`다시 로그인하기` 링크)를 표시한다. 반면 다른 탭에서 **다른 계정으로 전환**(`authenticated` 이벤트의 `actorId`가 기존 확인된 사용자 ID와 불일치)된 경우에는 이전 계정의 SSR `children`이 재노출되거나 새 계정 쿠키로 저장되지 않도록 본문을 즉시 언마운트하고 `"로그인 계정이 변경되었습니다"` 안내 및 `"새 계정으로 불러오기"` 전환 화면을 표시한다. `5xx`/네트워크 오류 시에는 일시 오류 안내와 `"다시 시도"` 버튼을 표시한다.
 
 ### 2-4. SSR 환경 안전성 및 다중 사용자 격리
 
@@ -208,4 +211,12 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - `MypageAuthGate` 초기 진입에서 브라우저 토큰 재발급으로 복구된 경우 `router.refresh()`를 호출해 SSR 단계에서 만료로 실패했던 마이페이지 데이터를 자동 갱신함.
      - `isUnauthorizedStatusOrCode`로 `5xx` 등 비-401 HTTP 상태에 인증 코드 문자열이 섞여도 로그인 만료로 오판하지 않게 분리함.
      - Mock 수명주기 요청에서도 `browserAuthEpoch === mockEpochAtStart` 및 최신 세대 일치 시에만 쿠키와 완료 이벤트를 반영함.
-4. **4차 최종 독립 재검수:** 아래에 결과를 기록한다.
+4. **4차 독립 재검수 (`head 3e8c687`, 판정: `BLOCK` → 반영 완료):**
+   - **P0/P1 (`BLOCK` 항목 반영 완료):**
+     - 다른 탭에서 계정을 전환(`A -> B`)했을 때 `MypageAuthGate`가 이전 계정의 SSR `children` prop을 그대로 재마운트하던 문제를 수정하여, 타 계정 전환 시 이전 본문을 즉시 언마운트하고 `"로그인 계정이 변경되었습니다"` 전환 안내 화면(`account-switched`)을 표시하도록 변경함.
+     - 비가역 계정 수명주기 요청인 회원탈퇴(`DELETE /api/users/me`)를 자동 Refresh·자동 재전송 대상에서 제외하고, Web Locks(`navigator.locks`) `"exclusive"`/`"shared"` 조율과 매크로태스크 큐 비우기를 추가해 탭 간 로그인 쿠키 전환 시 구 계정 쓰기 재전송 경쟁 구간을 차단함.
+     - 탭 간 Refresh 추적기를 단일 변수에서 `tabId`별 `Map`(`remoteRefreshTrackers`)으로 전환하여 3개 이상 탭 중 일부 탭의 `503` 실패가 다른 정상 탭의 Refresh 완료 신호 대기를 조기 해제하지 않도록 수정함.
+   - **비차단 참고·후속 기록 항목 (`WARN`, 현 범위에서는 코드 변경 없이 기록 유지):**
+     - `NEXT_PUBLIC_USE_MOCK_API=true` 개발용 내장 Mock에서 브라우저가 Server Action(`executeMockServerApiRequest`)을 호출하는 도중 클라이언트 `AbortSignal`이 취소되면, 브라우저 `document.cookie` 반영은 차단되지만 이미 출발한 개발 서버 프로세스 메모리의 Mock 세션 맵 회전 자체는 선반영될 수 있음(실제 프로덕션/백엔드 API 경로와는 무관한 로컬 Mock 한계).
+     - SSR 직접 진입(`/projects/new`, `/projects/[projectId]/edit` 최초 요청 시 이미 `accessToken`이 만료된 경우)은 Server Component가 브라우저로 `Set-Cookie`를 전달할 수 없는 Next.js 구조상 기존대로 `/login?next=...`로 이동하며, 무중단 SSR 갱신이 필요할 경우 추후 Next.js Proxy/Middleware 계층에서 별도 과제로 다룬다.
+5. **5차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

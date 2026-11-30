@@ -314,7 +314,7 @@ export const CrossTabAccountSwitchResetsStaleForm: Story = {
       </main>
     </MypageAuthGate>
   ),
-  /** 다른 탭에서 계정이 A(1)에서 B(2)로 전환되면 A가 수정하던 비제어/로컬 입력 상태를 폐기하고 새로 마운트한다. */
+  /** 다른 탭에서 계정이 A(1)에서 B(2)로 전환되면 이전 계정의 SSR 마이페이지 본문을 즉시 닫고 계정 변경 안내를 표시한다. */
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
@@ -328,10 +328,12 @@ export const CrossTabAccountSwitchResetsStaleForm: Story = {
     await userEvent.click(
       canvas.getByRole("button", { name: "다른 계정 로그인 반영" })
     )
-    await waitFor(() => {
-      expect(canvas.getByLabelText("계정별 닉네임 입력")).toHaveValue("초기값")
-    })
-    expect(getRouter().refresh).toHaveBeenCalled()
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "로그인 계정이 변경되었습니다"
+    )
+    expect(
+      canvas.queryByLabelText("계정별 닉네임 입력")
+    ).not.toBeInTheDocument()
   },
 }
 

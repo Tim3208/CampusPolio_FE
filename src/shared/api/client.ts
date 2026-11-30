@@ -37,11 +37,20 @@ type ActiveRemoteRefreshTracker = {
   timeoutId: ReturnType<typeof setTimeout>
 }
 
+type BrowserLockManagerLike = {
+  request: <T>(
+    name: string,
+    options: { mode: "exclusive" | "shared" },
+    callback: () => Promise<T>
+  ) => Promise<T>
+}
+
 const REMOTE_REFRESH_WAIT_TIMEOUT_MS = 3000
+const CROSS_TAB_AUTH_LOCK_NAME = "campuspolio:auth-session-lock"
 
 let activeBrowserRefreshPromise: Promise<void> | null = null
 let activeBrowserRefreshAbortController: AbortController | null = null
-let activeRemoteRefreshTracker: ActiveRemoteRefreshTracker | null = null
+const remoteRefreshTrackers = new Map<string, ActiveRemoteRefreshTracker>()
 let sawPeerRefreshDuringLocalRefresh = false
 let browserAuthEpoch = 0
 let completedBrowserRefreshSeq = 0
@@ -49,25 +58,42 @@ let knownBrowserActorId: number | null = null
 let lastBrowserWindowRef: unknown = null
 
 /**
- * 진행 중인 다른 탭의 Refresh 대기 추적기를 지정한 결과로 종료하고 타이머를 정리한다.
- * @param outcome 다른 탭 Refresh 대기 결과
+ * 특정 송신 탭(`tabId`)의 Refresh 대기 추적기를 지정한 결과로 종료하고 타이머를 정리한다.
+ * @param tabId 송신 탭 식별자
+ * @param outcome 해당 탭의 Refresh 결과
  */
-function settleRemoteRefreshTracker(outcome: RemoteRefreshOutcome): void {
-  const tracker = activeRemoteRefreshTracker
+function settleRemoteRefreshTrackerForTab(
+  tabId: string,
+  outcome: RemoteRefreshOutcome
+): void {
+  const tracker = remoteRefreshTrackers.get(tabId)
   if (!tracker) {
     return
   }
 
-  activeRemoteRefreshTracker = null
+  remoteRefreshTrackers.delete(tabId)
   clearTimeout(tracker.timeoutId)
   tracker.resolve(outcome)
 }
 
 /**
- * 다른 탭에서 `refresh-start` 신호가 왔을 때 완료 신호(`refresh-succeeded` / `refresh-failed`)를 기다리는 추적기를 시작한다.
+ * 등록된 모든 원격 탭 Refresh 추적기를 일괄 종료하고 정리한다.
+ * @param outcome 일괄 종료 사유
  */
-function startRemoteRefreshTracker(): void {
-  if (activeRemoteRefreshTracker) {
+function settleAllRemoteRefreshTrackers(outcome: RemoteRefreshOutcome): void {
+  for (const [tabId, tracker] of [...remoteRefreshTrackers.entries()]) {
+    remoteRefreshTrackers.delete(tabId)
+    clearTimeout(tracker.timeoutId)
+    tracker.resolve(outcome)
+  }
+}
+
+/**
+ * 다른 탭(`tabId`)에서 `refresh-start` 신호가 왔을 때 해당 탭 전용 완료 추적기를 등록한다.
+ * @param tabId 재발급을 시작한 상대 탭 식별자
+ */
+function registerRemoteRefreshTrackerForTab(tabId: string): void {
+  if (remoteRefreshTrackers.has(tabId)) {
     return
   }
 
@@ -77,18 +103,82 @@ function startRemoteRefreshTracker(): void {
   })
 
   const timeoutId = setTimeout(() => {
-    if (activeRemoteRefreshTracker?.promise === promise) {
-      activeRemoteRefreshTracker = null
+    const existing = remoteRefreshTrackers.get(tabId)
+    if (existing?.promise === promise) {
+      remoteRefreshTrackers.delete(tabId)
       resolveFn({ outcome: "timeout" })
     }
   }, REMOTE_REFRESH_WAIT_TIMEOUT_MS)
   ;(timeoutId as unknown as { unref?: () => void }).unref?.()
 
-  activeRemoteRefreshTracker = {
+  remoteRefreshTrackers.set(tabId, {
     promise,
     resolve: resolveFn,
     timeoutId,
+  })
+}
+
+/**
+ * 현재 진행 중인 모든 상대 탭 Refresh 추적기들을 관찰하여, 어느 한 탭이라도 성공하면 즉시 성공을 반환하고
+ * 모든 상대 탭이 실패·시간초과로 끝났을 때만 마지막 실패 결과를 반환한다.
+ * @returns 통합된 상대 탭 Refresh 결과
+ */
+async function waitForAnyPeerRefreshSuccess(): Promise<RemoteRefreshOutcome> {
+  let lastFailure: RemoteRefreshOutcome = { outcome: "timeout" }
+
+  while (remoteRefreshTrackers.size > 0) {
+    const snapshots = [...remoteRefreshTrackers.entries()]
+    const raced = await Promise.race(
+      snapshots.map(async ([tabId, tracker]) => ({
+        outcome: await tracker.promise,
+        tabId,
+      }))
+    )
+
+    if (raced.outcome.outcome === "succeeded") {
+      return raced.outcome
+    }
+
+    if (raced.outcome.outcome === "aborted") {
+      return raced.outcome
+    }
+
+    lastFailure = raced.outcome
   }
+
+  return lastFailure
+}
+
+/**
+ * 이벤트 루프의 매크로태스크 큐에 대기 중인 `BroadcastChannel` 메시지들이 먼저 처리되도록 한 턴 양보한다.
+ */
+function flushPendingCrossTabMessages(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0)
+  })
+}
+
+/**
+ * 브라우저가 Web Locks API(`navigator.locks`)를 지원하면 교차 탭 배타/공유 잠금 안에서 콜백을 실행한다.
+ * 로그인·로그아웃은 `exclusive`, 재시도 전송은 `shared` 잠금을 사용해 재시도 직전 타 탭의 쿠키 교체와 겹치지 않게 한다.
+ * @param mode 잠금 모드 (`exclusive` | `shared`)
+ * @param callback 잠금 내부에서 실행할 비동기 작업
+ * @returns 작업 반환값
+ */
+async function withCrossTabAuthLock<T>(
+  mode: "exclusive" | "shared",
+  callback: () => Promise<T>
+): Promise<T> {
+  if (typeof navigator !== "undefined" && "locks" in navigator) {
+    const locks = (navigator as unknown as { locks?: BrowserLockManagerLike })
+      .locks
+
+    if (locks && typeof locks.request === "function") {
+      return locks.request(CROSS_TAB_AUTH_LOCK_NAME, { mode }, callback)
+    }
+  }
+
+  return callback()
 }
 
 /**
@@ -109,7 +199,7 @@ function isBrowserRuntime(): boolean {
     activeBrowserRefreshAbortController?.abort()
     activeBrowserRefreshAbortController = null
     activeBrowserRefreshPromise = null
-    settleRemoteRefreshTracker({ outcome: "aborted" })
+    settleAllRemoteRefreshTrackers({ outcome: "aborted" })
     sawPeerRefreshDuringLocalRefresh = false
     browserAuthEpoch += 1
     completedBrowserRefreshSeq = 0
@@ -146,7 +236,7 @@ function isBrowserRuntime(): boolean {
           if (activeBrowserRefreshPromise) {
             sawPeerRefreshDuringLocalRefresh = true
           }
-          startRemoteRefreshTracker()
+          registerRemoteRefreshTrackerForTab(message.tabId)
           return
         }
 
@@ -168,7 +258,7 @@ function isBrowserRuntime(): boolean {
 
           knownBrowserActorId = message.actorId
           completedBrowserRefreshSeq += 1
-          settleRemoteRefreshTracker({
+          settleRemoteRefreshTrackerForTab(message.tabId, {
             actorId: message.actorId,
             outcome: "succeeded",
           })
@@ -176,7 +266,7 @@ function isBrowserRuntime(): boolean {
         }
 
         if (message.type === "refresh-failed") {
-          settleRemoteRefreshTracker({
+          settleRemoteRefreshTrackerForTab(message.tabId, {
             outcome: "failed",
             status: message.status,
           })
@@ -689,7 +779,7 @@ function advanceBrowserAuthEpochAndAbortRefresh(options?: {
   activeBrowserRefreshAbortController = null
   activeBrowserRefreshPromise = null
   controller?.abort()
-  settleRemoteRefreshTracker({ outcome: "aborted" })
+  settleAllRemoteRefreshTrackers({ outcome: "aborted" })
 
   if (options?.broadcast) {
     broadcastCrossTabAuthSync({ type: "lifecycle-start" })
@@ -883,8 +973,10 @@ async function executeBrowserRefreshRequest(
 
 /**
  * 발생한 오류가 브라우저에서 자동 Access Token 재발급을 수행할 조건을 충족하는지 판별한다.
- * 상태 변경 요청(`POST`, `PATCH`, `PUT`, `DELETE`)은 요청 시작 당시 확인된 사용자 ID(`actorIdAtStart`)가 있어야만 재발급·재전송 대상이 된다.
+ * 인증 세션 수명주기 요청(`login`·`logout`·회원탈퇴 `DELETE /api/users/me`)은 자동 재발급에서 제외하며,
+ * 상태 변경 요청(`POST`, `PATCH`, `PUT`, `DELETE`)은 요청 시작 당시 확인된 사용자 ID(`actorIdAtStart`)가 있어야만 재발급 대상이 된다.
  * @param pathname 정규화된 API pathname
+ * @param lifecycleAction 인증 수명주기 변경 동작 여부
  * @param init 원본 요청 옵션
  * @param error 첫 요청에서 발생한 예외
  * @param requestEpochAtStart 원본 요청을 시작할 때의 인증 세대 번호
@@ -893,12 +985,17 @@ async function executeBrowserRefreshRequest(
  */
 function shouldAttemptBrowserTokenRefresh(
   pathname: string,
+  lifecycleAction: BrowserAuthLifecycleAction | null,
   init: ApiRequestInit,
   error: unknown,
   requestEpochAtStart: number,
   actorIdAtStart: number | null
 ): error is ApiError {
   if (!isBrowserRuntime()) {
+    return false
+  }
+
+  if (lifecycleAction !== null) {
     return false
   }
 
@@ -938,8 +1035,9 @@ function shouldAttemptBrowserTokenRefresh(
 }
 
 /**
- * 브라우저에서 Single-flight 및 멀티탭 조율 방식으로 `POST /api/auth/refresh`를 실행한다.
- * 다른 탭이 이미 재발급 중이면 완료를 먼저 기다리고, 동시 전송 경합으로 Refresh Token 회전 401이 발생하더라도 상대 탭이 재발급에 성공했다면 세션 만료로 처리하지 않고 복구한다.
+ * 브라우저에서 Single-flight 및 탭별 `tabId` 추적 방식으로 `POST /api/auth/refresh`를 실행한다.
+ * 다른 탭들이 이미 재발급 중이면 어느 한 탭의 성공 신호라도 도착할 때까지 기다리고,
+ * 동시 전송 경합으로 Refresh Token 회전 401이 발생하더라도 진행 중인 상대 탭이 성공하면 세션 만료로 처리하지 않고 복구한다.
  * @param expectedActorId 원본 요청 시작 시점에 확인되어 있던 세션 사용자 ID
  * @returns 토큰 재발급 완료 Promise
  */
@@ -955,11 +1053,11 @@ function refreshBrowserAccessToken(
   const actorBeforeRefresh = knownBrowserActorId ?? expectedActorId
   const refreshAbortController = new AbortController()
   activeBrowserRefreshAbortController = refreshAbortController
-  sawPeerRefreshDuringLocalRefresh = activeRemoteRefreshTracker !== null
+  sawPeerRefreshDuringLocalRefresh = remoteRefreshTrackers.size > 0
 
   const refreshTask = (async () => {
-    if (activeRemoteRefreshTracker) {
-      const peerBeforeStart = await activeRemoteRefreshTracker.promise
+    if (remoteRefreshTrackers.size > 0) {
+      const peerBeforeStart = await waitForAnyPeerRefreshSuccess()
       if (!isBrowserRuntime() || refreshEpoch !== browserAuthEpoch) {
         return
       }
@@ -1014,13 +1112,12 @@ function refreshBrowserAccessToken(
         refreshError instanceof ApiError &&
         refreshError.status === 401
       ) {
-        // 동시 탭 회전 경합으로 다른 탭이 이미 동일 사용자 토큰을 갱신했거나 진행 중인 경우 상대 탭 성공 여부를 먼저 확인한다.
         if (completedBrowserRefreshSeq > refreshSeqBeforeLocalCall) {
           return
         }
 
-        if (sawPeerRefreshDuringLocalRefresh && activeRemoteRefreshTracker) {
-          const peerResult = await activeRemoteRefreshTracker.promise
+        if (sawPeerRefreshDuringLocalRefresh && remoteRefreshTrackers.size > 0) {
+          const peerResult = await waitForAnyPeerRefreshSuccess()
           if (
             isBrowserRuntime() &&
             refreshEpoch === browserAuthEpoch &&
@@ -1084,11 +1181,21 @@ export async function apiRequest<TData>(
     ? getBrowserAuthLifecycleAction(pathname, init.method)
     : null
 
-  // 탈퇴 등 수명주기 요청이 세대를 전환하기 전에 기존 세션 사용자 ID를 먼저 스냅샷한다.
   const actorIdAtStart = browserRuntime ? knownBrowserActorId : null
 
   if (lifecycleAction) {
-    advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
+    // 다른 탭의 재시도 전송과 쿠키 변경이 겹치지 않도록 배타 잠금 안에서 인증 수명주기 변경을 실행한다.
+    return withCrossTabAuthLock("exclusive", async () => {
+      advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
+      const lifecycleEpoch = browserAuthEpoch
+      const response = await executeSingleApiRequest<TData>(path, init)
+
+      if (browserAuthEpoch === lifecycleEpoch) {
+        completeBrowserAuthLifecycleMutation(lifecycleAction, response.data)
+      }
+
+      return response
+    })
   }
 
   const requestEpochAtStart = browserRuntime ? browserAuthEpoch : 0
@@ -1098,7 +1205,6 @@ export async function apiRequest<TData>(
     const response = await executeSingleApiRequest<TData>(path, init)
 
     if (!browserRuntime || browserAuthEpoch === requestEpochAtStart) {
-      completeBrowserAuthLifecycleMutation(lifecycleAction, response.data)
       recordKnownActorFromUserQuery(
         pathname,
         init.method,
@@ -1112,6 +1218,7 @@ export async function apiRequest<TData>(
     if (
       !shouldAttemptBrowserTokenRefresh(
         pathname,
+        lifecycleAction,
         init,
         initialError,
         requestEpochAtStart,
@@ -1121,7 +1228,6 @@ export async function apiRequest<TData>(
       throw initialError
     }
 
-    // 동일 인증 세대에서 원본 요청 전송 이후 이미 다른 요청(또는 다른 탭)이 토큰 재발급을 완료했다면 중복 Refresh 없이 바로 1회 재시도한다.
     const needsFreshTokenRefresh =
       activeBrowserRefreshPromise !== null ||
       completedBrowserRefreshSeq === refreshSeqAtStart
@@ -1141,7 +1247,6 @@ export async function apiRequest<TData>(
           throw refreshError
         }
 
-        // 재발급 대기 중 로그인·로그아웃·탈퇴(현재 탭 또는 다른 탭)로 세션 세대가 바뀌어 내부 취소된 경우 원본 401 오류를 반환한다.
         if (browserAuthEpoch !== requestEpochAtStart) {
           throw initialError
         }
@@ -1154,30 +1259,39 @@ export async function apiRequest<TData>(
       throw createAbortError(init.signal)
     }
 
-    if (browserAuthEpoch !== requestEpochAtStart) {
-      throw initialError
-    }
+    // 교차 탭 공유 잠금 및 매크로태스크 드레인 후 세대·사용자 ID를 재확인해 다른 탭 로그인 쿠키로의 쓰기 재전송을 차단한다.
+    const retriedResponse = await withCrossTabAuthLock("shared", async () => {
+      if (!isSafeReadOnlyMethod(init.method)) {
+        await flushPendingCrossTabMessages()
+      }
 
-    // 상태 변경 요청은 재발급 후에도 동일한 사용자 ID임이 검증된 경우에만 재전송한다.
-    if (
-      !isSafeReadOnlyMethod(init.method) &&
-      (actorIdAtStart === null || knownBrowserActorId !== actorIdAtStart)
-    ) {
-      throw initialError
-    }
+      if (init.signal?.aborted) {
+        throw createAbortError(init.signal)
+      }
 
-    if (
-      actorIdAtStart !== null &&
-      knownBrowserActorId !== null &&
-      actorIdAtStart !== knownBrowserActorId
-    ) {
-      throw initialError
-    }
+      if (browserAuthEpoch !== requestEpochAtStart) {
+        throw initialError
+      }
 
-    const retriedResponse = await executeSingleApiRequest<TData>(path, init)
+      if (
+        !isSafeReadOnlyMethod(init.method) &&
+        (actorIdAtStart === null || knownBrowserActorId !== actorIdAtStart)
+      ) {
+        throw initialError
+      }
+
+      if (
+        actorIdAtStart !== null &&
+        knownBrowserActorId !== null &&
+        actorIdAtStart !== knownBrowserActorId
+      ) {
+        throw initialError
+      }
+
+      return executeSingleApiRequest<TData>(path, init)
+    })
 
     if (browserAuthEpoch === requestEpochAtStart) {
-      completeBrowserAuthLifecycleMutation(lifecycleAction, retriedResponse.data)
       recordKnownActorFromUserQuery(
         pathname,
         init.method,

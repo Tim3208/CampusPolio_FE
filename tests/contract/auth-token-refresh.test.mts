@@ -233,7 +233,10 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
           })
         }
 
-        if (url === "/api/users/me" && init?.method === "DELETE") {
+        if (
+          (url === "/api/users/me" || url === "/api/projects/files/501") &&
+          init?.method === "DELETE"
+        ) {
           return new Response(null, { status: 204 })
         }
 
@@ -307,15 +310,38 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
       assert.equal(calls[0].contentType, null)
       assert.equal(calls[2].contentType, null)
 
-      // 4. 204 No Content 응답 엔드포인트(회원 탈퇴)도 만료 후 재시도 성공 및 세션 해제 이벤트 발행
+      // 4-A. 일반 204 No Content 엔드포인트(첨부 파일 삭제)는 만료 후 Refresh + 1회 재시도로 정상 복구된다.
       calls.length = 0
       events.length = 0
       tokenState = "expired"
+      const fileDeleteRes = await apiRequest("/api/projects/files/501", {
+        method: "DELETE",
+      })
+      assert.deepEqual(fileDeleteRes, { success: true })
+      assert.equal(calls.length, 3)
+      assert.deepEqual(events, [])
+
+      // 4-B. 비가역 계정 수명주기 요청인 회원 탈퇴(DELETE /api/users/me)는 자동 Refresh/재시도 대상에서 제외되며, 유효 세션에서 성공 시 세션 해제 이벤트를 발행한다.
+      calls.length = 0
+      events.length = 0
+      tokenState = "expired"
+      await assert.rejects(
+        () => apiRequest("/api/users/me", { method: "DELETE" }),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.status === 401 &&
+          err.code === authErrorCodes.accessTokenExpired
+      )
+      assert.equal(calls.length, 1)
+      assert.deepEqual(events, [])
+
+      calls.length = 0
+      tokenState = "valid"
       const withdrawRes = await apiRequest("/api/users/me", {
         method: "DELETE",
       })
       assert.deepEqual(withdrawRes, { success: true })
-      assert.equal(calls.length, 3)
+      assert.equal(calls.length, 1)
       assert.deepEqual(events, ["cleared:logged-out"])
 
       // 5. 일회성 ReadableStream 본문은 첫 전송에서 소비되므로 자동 재시도하지 않는다.
@@ -1253,7 +1279,7 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       "POST /api/auth/refresh",
     ])
 
-    // 회원탈퇴(DELETE /api/users/me) 역시 요청 시작 전 사용자 ID(1)와 Refresh 응답 사용자 ID(2)가 다르면 절대 재전송되지 않는다.
+    // 회원탈퇴(DELETE /api/users/me)는 비가역 계정 수명주기 요청이므로 만료 시 자동 Refresh/재시도 자체를 수행하지 않아 타 계정으로 재전송될 수 없다.
     const withdrawMismatchCalls: string[] = []
     let firstWithdrawAttempt = true
     globalThis.fetch = async (input, init) => {
@@ -1295,7 +1321,6 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
     assert.deepEqual(withdrawMismatchCalls, [
       "GET /api/users/me",
       "DELETE /api/users/me",
-      "POST /api/auth/refresh",
     ])
 
     // Refresh 응답이 204이거나 data.id가 누락된 200 응답이면 유효 재발급으로 인정하지 않고 재시도를 차단한다.
@@ -1390,6 +1415,84 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       } finally {
         peerChannel.close()
         unsubRace()
+      }
+    })
+
+    // 3개 이상 탭 경합: 탭 A가 503 일시 오류로 실패하더라도 탭 B의 진행 중 Refresh가 성공하면 현재 탭은 탭 B 결과를 기다려 정상 복구한다.
+    await withBrowserRuntime(async () => {
+      const multiPeerEvents: string[] = []
+      const unsubMultiPeer = subscribeAuthSession((event) => {
+        multiPeerEvents.push(
+          event.type === "cleared" ? `cleared:${event.reason}` : event.type
+        )
+      })
+      const peerChannel = new BroadcastChannel("campuspolio:auth-session")
+      try {
+        const multiPeerCalls: string[] = []
+        let peerBRefreshed = false
+
+        globalThis.fetch = async (input, init) => {
+          const url = String(input)
+          const method = (init?.method ?? "GET").toUpperCase()
+          multiPeerCalls.push(`${method} ${url}`)
+
+          if (url === "/api/users/me" && method === "GET" && !peerBRefreshed) {
+            return jsonResponse(401, {
+              code: authErrorCodes.accessTokenExpired,
+              message: "만료됨",
+              success: false,
+            })
+          }
+
+          if (url === authApiPaths.refresh) {
+            peerChannel.postMessage({
+              tabId: "peer-tab-a",
+              type: "refresh-start",
+            })
+            peerChannel.postMessage({
+              tabId: "peer-tab-b",
+              type: "refresh-start",
+            })
+            await new Promise((resolve) => setTimeout(resolve, 15))
+            // 탭 A가 먼저 503으로 실패
+            peerChannel.postMessage({
+              status: 503,
+              tabId: "peer-tab-a",
+              type: "refresh-failed",
+            })
+            // 탭 B는 잠시 뒤 성공적으로 회전 완료
+            setTimeout(() => {
+              peerBRefreshed = true
+              peerChannel.postMessage({
+                actorId: 1,
+                tabId: "peer-tab-b",
+                type: "refresh-succeeded",
+              })
+            }, 35)
+            return jsonResponse(401, {
+              code: authErrorCodes.authRequired,
+              message: "탭 B가 회전시킨 구 토큰",
+              success: false,
+            })
+          }
+
+          return jsonResponse(200, {
+            data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+            success: true,
+          })
+        }
+
+        const recoveredMe = await apiRequest<{ id: number }>("/api/users/me")
+        assert.equal(recoveredMe.data?.id, 1)
+        assert.deepEqual(multiPeerEvents, [])
+        assert.deepEqual(multiPeerCalls, [
+          "GET /api/users/me",
+          "POST /api/auth/refresh",
+          "GET /api/users/me",
+        ])
+      } finally {
+        peerChannel.close()
+        unsubMultiPeer()
       }
     })
   })
