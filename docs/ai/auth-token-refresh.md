@@ -205,6 +205,10 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - Refresh `401` 발생 시에도 `browserAuthEpoch`를 즉시 증가시켜 같은 만료 세대의 지연 `401`이 중복 Refresh나 중복 `session-expired` 이벤트를 일으키지 않게 함.
      - `MypageAuthGate`에서 `authenticated` 이벤트 수신 시 비허용 상태면 재조회를 시작하고, 조회 `401` 시 `checking` 전환 후 리다이렉트하도록 정리함.
      - 브라우저 Mock Server Action 경로에서 `signal.aborted` 및 요청 전후 `browserAuthEpoch` 일치를 확인한 뒤에만 쿠키를 반영하도록 보강함.
-3. **과잉 방어 제거(방향 A 경량화 리팩터링) 및 최종 독립 재검수:**
+3. **과잉 방어 제거(방향 A 경량화 리팩터링, `head 3c71557` -> `80947df`) 및 최종 독립 재검수:**
    - 다중 라운드 검수 중 추가되었던 `navigator.locks` 2계층 분산 락, 쓰기 요청 사전 `GET /api/users/me` 왕복 검증, 마운트 소유권 레지스트리, `mypage/layout.tsx` 강제 동적 전환 등을 사용자 승인 하에 제거하고 2-7절의 설계 경계로 명확화함.
-   - OpenAPI(`api.md`) 호환 Refresh 응답 수용, `DELETE /api/users/me` 자동 재발급 제외, `isUnauthorizedStatusOrCode`를 통한 `5xx` 오분류 방지, `MypageAuthGate` 재발급 복구 시 `router.refresh()` 1회 갱신 및 다른 탭 계정 전환 안내만 핵심 반영함.
+   - 경량화 직후 검수(`head 3c71557`)에서 확인된 실제 로컬 경합 4건(`MypageAuthGate` 초기 확인 중 타 탭 로그인 시 이전 계정 본문 노출 방지, 로그인 진행 중 후속 요청 `401`의 자동 Refresh 차단 및 로그인 완료 이벤트 보장, `POST /api/auth/refresh` 직접 호출 `401`의 `session-expired` 발행, 비불리언 `success` 필드 거부 및 `ApiResponseLoginResponse` 스키마 명칭 정합성)을 `80947df`에 반영함.
+   - **최종 재검수(`head 80947df`) 참고 기록 (과잉 방어 방지를 위해 코드 미반영·문서 기록 유지):**
+     - 로그아웃 요청 완료 전 밀리초 단위로 다른 로그인 요청이 중첩 시작된 뒤 후행 로그인만 실패하는 극단적 동시 조작 경합 시 `logged-out` 알림이 생략될 수 있음.
+     - 첫 Refresh가 `503`/네트워크 일시 오류로 실패해 Single-flight Promise가 해제된 직후 지연 도착한 다른 요청의 `401`은 새 Refresh를 시도함(진행 중 Promise만 공유하고 일시 장애 후 복구를 허용하는 의도된 동작).
+     - 내장 Mock Server Action 도중 취소 시 서버 메모리 토큰이 먼저 회전되는 점, `LoginResponse.data` 내부 필드 타입 변형 시 수용 가능성, `MypageAuthGate` 초기 일시 오류 상태에서 타 탭 로그인 알림 수신 시 안전을 위해 새로고침 안내로 전환되는 점은 비차단 참고 사항으로 남김.
