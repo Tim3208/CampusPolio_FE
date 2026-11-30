@@ -260,4 +260,12 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - `MypageAuthGate`의 인증 이벤트 구독 분기 기준을 단순 `gateState === "allowed"`가 아니라 실제 현재 경로 본문 가시 여부(`gateState === "allowed" && !isSsrUnverified && verifiedPathname === pathname`)로 정밀화하여, 하위 경로 전환 검증 도중 세션 만료나 동일 계정 인증 이벤트가 발생했을 때 확인 화면에 고착되지 않고 즉시 로그인 이동·재조회가 수행되도록 수정함.
      - `withCrossTabRefreshAuthLock`에서 `ifAvailable: true`로 선행 탭과의 Refresh 배타 잠금 경합 여부(`contended`)를 감지하여, `BroadcastChannel`이 없거나 지연된 환경에서도 선행 탭 잠금 해제 직후 `/api/users/me` 확인으로 쿠키가 이미 갱신되었다면 중복 `POST /api/auth/refresh` 호출을 생략함.
      - Refresh가 HTTP `200` + `{ success: false, code: "AUTH_REQUIRED" }` 비정상 본문을 반환할 때 `ApiError` 생성자의 `response` 인자에서도 비-401 응답의 코드 복원이 일어나지 않도록 차단함.
-11. **11차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+11. **11차 독립 재검수 (`head af4d834`, 판정: `BLOCK` → 반영 완료):**
+    - **P0/P1 (`BLOCK` 항목 반영 완료):**
+      - 회원탈퇴(`DELETE /api/users/me`) 요청 시 배타 잠금 대기 전 호출 시점의 소유자(`withdrawExpectedOwnerAtCall`)와 세대(`withdrawCallEpoch`)를 즉시 스냅샷으로 고정하여, 잠금 대기 도중 이전 화면 언마운트 및 타 계정 로그인이 완료되더라도 새 계정으로 탈퇴가 전송되지 않도록 원천 차단함.
+      - `MypageAuthGate`가 동일 하위 경로에서 검증 완료된 `children` 스냅샷(`committedRouteSnapshot`)을 보관하도록 개선하여, 같은 설정 화면에서 SSR `/api/users/me`만 일시 실패(`unverified`)하더라도 새로 전달된 미검증 `children`은 노출하지 않으면서 기존 마운트된 폼과 사용자 입력은 언마운트 없이 그대로 보존함.
+      - Refresh 배타 잠금 경합 해제 직후 확인용 `GET /api/users/me`가 `AUTH_REQUIRED` 등 `401`을 반환할 때는 아직 Refresh Token 유효성을 확인하기 전이므로 `session-expired`를 조기 발행하지 않고 `POST /api/auth/refresh`로 정상 진입하도록 수정함.
+    - **비차단 참고·후속 기록 항목 (`WARN`, 사용자 지침에 따라 코드 변경 없이 기록 유지):**
+      - 선행 탭이 이미 Refresh 잠금을 해제한 뒤 `BroadcastChannel` 신호보다 다른 탭의 지연된 구 `401`이 먼저 처리되는 희소 타이밍에는 후행 탭도 `POST /api/auth/refresh`를 1회 더 호출할 수 있음.
+      - `POST /api/auth/refresh` 성공 판정에 `success: true` 및 양의 안전 정수 `data.id`를 요구하므로 백엔드 응답 계약(`ApiResponseLoginResponse`)에서 해당 필드가 항상 포함되는지 실서버 통합 시 함께 확인한다.
+12. **12차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

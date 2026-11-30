@@ -528,27 +528,31 @@ export const AllowedGatePreservesDraftOnTransient503AndBlocksSwitchedSsrProps: S
   },
 }
 
-export const AllowedGateBlocksUnverifiedSsrPropsImmediately: Story = {
+export const AllowedGateBlocksUnverifiedSsrPropsWhilePreservingSameRouteDraft: Story = {
   parameters: {
     msw: { handlers: createGateHandlers("cross-tab-account-switch") },
   },
   render: () => <DynamicSsrPropsHarness />,
-  /** 열린 마이페이지에 unverified SSR props와 새 본문이 도착하면 첫 렌더부터 새 본문을 노출하지 않고 확인 화면으로 대기한다. */
+  /** 동일 하위 경로에서 SSR 일시 실패(unverified)와 미검증 새 본문이 전달되면 새 미검증 본문은 노출하지 않으면서 기존 작성 중 입력은 언마운트 없이 보존한다. */
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
       await canvas.findByRole("heading", { name: "계정A본문" })
     ).toBeVisible()
+    const draftInput = canvas.getByLabelText("진행 중 프로필 입력")
+    await userEvent.clear(draftInput)
+    await userEvent.type(draftInput, "보존되어야하는초안")
 
     await userEvent.click(
       canvas.getByRole("button", { name: "미검증 SSR 본문 전달" })
     )
     expect(
-      canvas.getByText("로그인 상태를 확인하고 있습니다.")
-    ).toBeVisible()
-    expect(
       canvas.queryByRole("heading", { name: "미검증SSR본문" })
     ).not.toBeInTheDocument()
+    expect(canvas.getByRole("heading", { name: "계정A본문" })).toBeVisible()
+    expect(canvas.getByLabelText("진행 중 프로필 입력")).toHaveValue(
+      "보존되어야하는초안"
+    )
     await waitFor(() => {
       expect(getRouter().refresh).toHaveBeenCalled()
     })

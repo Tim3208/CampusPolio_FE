@@ -1434,25 +1434,10 @@ function refreshBrowserAccessToken(
           throw createAbortError(refreshAbortController.signal)
         }
 
-        if (
-          probedError instanceof ApiError &&
-          probedError.status === 401 &&
-          probedError.code === authErrorCodes.accessTokenExpired
-        ) {
-          // 선행 탭이 일시 장애 등으로 쿠키를 갱신하지 못한 경우에만 현재 탭이 Refresh를 이어서 수행한다.
+        if (probedError instanceof ApiError && probedError.status === 401) {
+          // 선행 탭이 유효한 Access Token 쿠키를 남기지 못한 모든 401(ACCESS_TOKEN_EXPIRED, Max-Age 만료 후 AUTH_REQUIRED 등)에서는
+          // 아직 Refresh Token 상태를 확인하기 전이므로 session-expired를 발행하지 않고 실제 POST /api/auth/refresh로 진행한다.
         } else {
-          if (
-            isBrowserRuntime() &&
-            refreshEpoch === browserAuthEpoch &&
-            probedError instanceof ApiError &&
-            probedError.status === 401
-          ) {
-            browserAuthEpoch += 1
-            completedBrowserRefreshSeq = 0
-            knownBrowserActorId = null
-            verifiedActorForCurrentSharedLease = null
-            notifyAuthSessionCleared("session-expired", { broadcast: false })
-          }
           throw probedError
         }
       }
@@ -1578,6 +1563,9 @@ export async function apiRequest<TData>(
       throw createAbortError(init.signal)
     }
 
+    let withdrawCallEpoch: number | null = null
+    let withdrawExpectedOwnerAtCall: number | null = null
+
     if (lifecycleAction === "withdraw") {
       if (!hasCrossTabAuthLockSupport()) {
         throw new ApiError(
@@ -1588,7 +1576,8 @@ export async function apiRequest<TData>(
         )
       }
 
-      if (resolveActiveMountedScreenOwner() === "conflict") {
+      const mountedAtCall = resolveActiveMountedScreenOwner()
+      if (mountedAtCall === "conflict") {
         throw new ApiError(
           "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
           401,
@@ -1596,6 +1585,23 @@ export async function apiRequest<TData>(
           authErrorCodes.authRequired
         )
       }
+
+      const expectedAtCall =
+        typeof mountedAtCall === "number" ? mountedAtCall : knownBrowserActorId
+      if (
+        expectedAtCall === null ||
+        (knownBrowserActorId !== null && knownBrowserActorId !== expectedAtCall)
+      ) {
+        throw new ApiError(
+          "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+          401,
+          undefined,
+          authErrorCodes.authRequired
+        )
+      }
+
+      withdrawCallEpoch = browserAuthEpoch
+      withdrawExpectedOwnerAtCall = expectedAtCall
     }
 
     // 잠금 대기 중 진행 중이던 로컬 Refresh가 Refresh 잠금을 붙잡지 않도록 신호만 즉시 취소하고,
@@ -1616,24 +1622,14 @@ export async function apiRequest<TData>(
         }
 
         const mountedWithdrawOwner = resolveActiveMountedScreenOwner()
-        if (mountedWithdrawOwner === "conflict") {
-          throw new ApiError(
-            "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
-            401,
-            undefined,
-            authErrorCodes.authRequired
-          )
-        }
-
-        const expectedWithdrawOwnerId =
-          typeof mountedWithdrawOwner === "number"
-            ? mountedWithdrawOwner
-            : previousActorId
-
         if (
-          expectedWithdrawOwnerId === null ||
+          mountedWithdrawOwner === "conflict" ||
+          withdrawExpectedOwnerAtCall === null ||
+          browserAuthEpoch !== withdrawCallEpoch ||
+          (typeof mountedWithdrawOwner === "number" &&
+            mountedWithdrawOwner !== withdrawExpectedOwnerAtCall) ||
           (knownBrowserActorId !== null &&
-            knownBrowserActorId !== expectedWithdrawOwnerId)
+            knownBrowserActorId !== withdrawExpectedOwnerAtCall)
         ) {
           throw new ApiError(
             "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
@@ -1658,7 +1654,10 @@ export async function apiRequest<TData>(
           throw new ApiError("서버 응답 형식이 올바르지 않습니다.", 200)
         }
 
-        if (liveWithdrawActorId !== expectedWithdrawOwnerId) {
+        if (
+          browserAuthEpoch !== withdrawCallEpoch ||
+          liveWithdrawActorId !== withdrawExpectedOwnerAtCall
+        ) {
           advanceBrowserAuthEpochAndAbortRefresh({
             broadcast: false,
             nextActorId: liveWithdrawActorId,

@@ -62,10 +62,16 @@ export function MypageAuthGate({
   const verifiedPathnameRef = useRef<string | null>(null)
   const pathnameRef = useRef(pathname)
   const isSsrUnverifiedRef = useRef(isSsrUnverified)
+  const latestChildrenRef = useRef<ReactNode>(children)
+  const hasSamePathSnapshotRef = useRef(false)
   const [committedOwnerId, setCommittedOwnerId] = useState<number | null>(
     ssrVerifiedUserId
   )
   const [verifiedPathname, setVerifiedPathname] = useState<string | null>(null)
+  const [committedRouteSnapshot, setCommittedRouteSnapshot] = useState<{
+    children: ReactNode
+    pathname: string
+  } | null>(null)
   const [gateState, setGateState] = useState<GateState>("checking")
   const [isSessionExpired, setIsSessionExpired] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
@@ -74,12 +80,26 @@ export function MypageAuthGate({
     committedOwnerId !== null &&
     ssrVerifiedUserId !== null &&
     ssrVerifiedUserId !== committedOwnerId
+  const canPreserveCommittedSamePathSnapshot =
+    committedRouteSnapshot !== null &&
+    committedRouteSnapshot.pathname === pathname
 
   /** 검증 완료된 현재 하위 라우트 경로를 ref와 상태에 동시에 기록한다. */
   const updateVerifiedPathname = useCallback((nextPathname: string | null) => {
     verifiedPathnameRef.current = nextPathname
     setVerifiedPathname(nextPathname)
+    if (nextPathname === null) {
+      hasSamePathSnapshotRef.current = false
+      setCommittedRouteSnapshot(null)
+    }
   }, [])
+
+  useEffect(() => {
+    latestChildrenRef.current = children
+    hasSamePathSnapshotRef.current =
+      committedRouteSnapshot !== null &&
+      committedRouteSnapshot.pathname === pathname
+  }, [children, committedRouteSnapshot, pathname])
 
   /** 현재 마이페이지 트리의 소유자 ID를 공통 API 클라이언트에 고정 등록해 하위 폼의 첫 쓰기 요청부터 보호한다. */
   const bindScreenOwner = useCallback((ownerId: number) => {
@@ -171,6 +191,18 @@ export function MypageAuthGate({
         }
 
         if (isSsrUnverified) {
+          if (
+            gateStateRef.current === "allowed" &&
+            verifiedPathnameRef.current === currentPathname
+          ) {
+            // 동일 하위 경로에서 이미 검증된 화면이 열려 있으면 작성 중 입력을 언마운트하지 않고 이전 검증 스냅샷을 유지한 채 서버 재조회만 요청한다.
+            if (!hasTriggeredInitialServerRefreshRef.current) {
+              hasTriggeredInitialServerRefreshRef.current = true
+              router.refresh()
+            }
+            return
+          }
+
           if (!hasTriggeredInitialServerRefreshRef.current) {
             hasTriggeredInitialServerRefreshRef.current = true
             setIsSessionExpired(false)
@@ -190,6 +222,11 @@ export function MypageAuthGate({
         expectedOwnerIdRef.current = user.id
         setCommittedOwnerId(user.id)
         bindScreenOwner(user.id)
+        hasSamePathSnapshotRef.current = true
+        setCommittedRouteSnapshot({
+          children: latestChildrenRef.current,
+          pathname: currentPathname,
+        })
         updateVerifiedPathname(currentPathname)
         setIsSessionExpired(false)
         updateGateState("allowed")
@@ -215,8 +252,8 @@ export function MypageAuthGate({
 
         if (
           gateStateRef.current === "allowed" &&
-          !isSsrUnverified &&
-          verifiedPathnameRef.current === currentPathname
+          verifiedPathnameRef.current === currentPathname &&
+          (!isSsrUnverified || hasSamePathSnapshotRef.current)
         ) {
           // 이미 검증된 동일 하위 경로에서 재확인 도중 일시적인 네트워크/5xx 장애가 발생해도 작성 중인 하위 폼을 언마운트하지 않는다.
           return
@@ -251,8 +288,8 @@ export function MypageAuthGate({
       verifyRequestId.current += 1
       const isCurrentRouteContentVisible =
         gateStateRef.current === "allowed" &&
-        !isSsrUnverifiedRef.current &&
-        verifiedPathnameRef.current === pathnameRef.current
+        verifiedPathnameRef.current === pathnameRef.current &&
+        (!isSsrUnverifiedRef.current || hasSamePathSnapshotRef.current)
 
       if (event.type === "authenticated") {
         if (accountSwitchedLockedRef.current) {
@@ -366,8 +403,8 @@ export function MypageAuthGate({
 
   if (
     gateState !== "allowed" ||
-    isSsrUnverified ||
-    verifiedPathname !== pathname
+    verifiedPathname !== pathname ||
+    (isSsrUnverified && !canPreserveCommittedSamePathSnapshot)
   ) {
     return (
       <main className="flex flex-1 items-center justify-center bg-[#f5f8fb] px-6 py-16">
@@ -375,6 +412,11 @@ export function MypageAuthGate({
       </main>
     )
   }
+
+  const renderedChildren =
+    isSsrUnverified && canPreserveCommittedSamePathSnapshot
+      ? committedRouteSnapshot.children
+      : children
 
   return (
     <>
@@ -402,7 +444,7 @@ export function MypageAuthGate({
           </div>
         </section>
       ) : null}
-      {children}
+      {renderedChildren}
     </>
   )
 }

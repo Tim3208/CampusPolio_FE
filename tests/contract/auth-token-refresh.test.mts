@@ -1896,6 +1896,153 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           "GET /api/users/me",
           "GET /api/projects/contended",
         ])
+
+        // 반대로 Refresh 잠금 경합 해제 후 확인용 /api/users/me가 AUTH_REQUIRED(401)를 반환하더라도 Refresh Token 확인 전에는 session-expired를 발행하지 않고 POST /api/auth/refresh로 정상 복구한다.
+        const contendedAuthReqEvents: string[] = []
+        const unsubContendedEvents = subscribeAuthSession((event) => {
+          contendedAuthReqEvents.push(
+            event.type === "cleared" ? `cleared:${event.reason}` : event.type
+          )
+        })
+        try {
+          let releaseSecondPeerLock!: () => void
+          let markSecondPeerHeld!: () => void
+          const secondPeerHeld = new Promise<void>((resolve) => {
+            markSecondPeerHeld = resolve
+          })
+          const secondPeerTask = navigator.locks.request(
+            "campuspolio:auth-refresh-lock",
+            { mode: "exclusive" },
+            () => {
+              markSecondPeerHeld()
+              return new Promise<void>((resolve) => {
+                releaseSecondPeerLock = resolve
+              })
+            }
+          )
+          await secondPeerHeld
+
+          const authReqProbeCalls: string[] = []
+          let refreshedAfterProbe = false
+          globalThis.fetch = async (input, init) => {
+            const url = String(input)
+            const method = (init?.method ?? "GET").toUpperCase()
+            authReqProbeCalls.push(`${method} ${url}`)
+
+            if (url === "/api/projects/probe-auth-req" && !refreshedAfterProbe) {
+              return jsonResponse(401, {
+                code: authErrorCodes.accessTokenExpired,
+                message: "만료됨",
+                success: false,
+              })
+            }
+
+            if (url === "/api/users/me" && !refreshedAfterProbe) {
+              return jsonResponse(401, {
+                code: authErrorCodes.authRequired,
+                message: "Access Token 쿠키 만료 삭제됨",
+                success: false,
+              })
+            }
+
+            if (url === authApiPaths.refresh) {
+              refreshedAfterProbe = true
+              return jsonResponse(200, {
+                data: {
+                  email: "userA@syu.ac.kr",
+                  id: 1,
+                  universityVerified: true,
+                },
+                success: true,
+              })
+            }
+
+            return jsonResponse(200, { data: { ok: true }, success: true })
+          }
+
+          const probeRecoveryTask = apiRequest<{ ok: boolean }>(
+            "/api/projects/probe-auth-req"
+          )
+          await new Promise((resolve) => setTimeout(resolve, 15))
+          releaseSecondPeerLock()
+          await secondPeerTask
+
+          const probeOut = await probeRecoveryTask
+          assert.equal(probeOut.data?.ok, true)
+          assert.deepEqual(contendedAuthReqEvents, [])
+          assert.deepEqual(authReqProbeCalls, [
+            "GET /api/projects/probe-auth-req",
+            "GET /api/users/me",
+            "POST /api/auth/refresh",
+            "GET /api/projects/probe-auth-req",
+          ])
+        } finally {
+          unsubContendedEvents()
+        }
+
+        // 계정 A(1) 화면에서 요청한 회원탈퇴가 배타 잠금 대기 중일 때 화면이 언마운트되고 계정 B(2) 로그인이 먼저 완료되면, 대기 중이던 탈퇴 요청은 호출 시점 소유자(1)와 불일치하여 B 계정에 절대 전송되지 않는다.
+        const unregisterAccountA = registerMountedScreenOwner(1)
+        const queuedWithdrawCalls: string[] = []
+        let releaseBlockingLogin!: () => void
+        let currentServerUserId = 1
+
+        globalThis.fetch = async (input, init) => {
+          const url = String(input)
+          const method = (init?.method ?? "GET").toUpperCase()
+          queuedWithdrawCalls.push(`${method} ${url}`)
+
+          if (url === authApiPaths.login) {
+            await new Promise<void>((resolve) => {
+              releaseBlockingLogin = resolve
+            })
+            currentServerUserId = 2
+            return jsonResponse(200, {
+              data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
+              success: true,
+            })
+          }
+
+          if (url === "/api/users/me" && method === "GET") {
+            return jsonResponse(200, {
+              data: {
+                email: `user${currentServerUserId}@syu.ac.kr`,
+                id: currentServerUserId,
+                universityVerified: true,
+              },
+              success: true,
+            })
+          }
+
+          return new Response(null, { status: 204 })
+        }
+
+        const loginBlockingTask = apiRequest(authApiPaths.login, {
+          body: { idToken: "token-b" },
+          method: "POST",
+        })
+        await new Promise((resolve) => setTimeout(resolve, 15))
+
+        // 계정 A 화면에서 탈퇴 클릭 -> 배타 잠금 대기열 진입 직후 계정 A 화면 언마운트
+        const queuedWithdrawFromA = apiRequest("/api/users/me", {
+          method: "DELETE",
+        })
+        unregisterAccountA()
+
+        releaseBlockingLogin()
+        await loginBlockingTask
+
+        await assert.rejects(
+          () => queuedWithdrawFromA,
+          (error: unknown) =>
+            error instanceof ApiError &&
+            error.status === 401 &&
+            error.code === authErrorCodes.authRequired
+        )
+        assert.equal(
+          queuedWithdrawCalls.includes("DELETE /api/users/me"),
+          false,
+          "계정 A에서 대기열에 들어간 탈퇴 요청이 계정 B 로그인 후 실행되어서는 안 됩니다."
+        )
       })
     })
   })
