@@ -49,9 +49,26 @@ function labelTaskListItems() {
 }
 
 const components: Components = {
-  /** GFM 표를 본문 폭 안의 가로 스크롤 영역에 표시한다. */
+  /** GFM 표를 키보드 포커스 가능한 본문 폭 안의 가로 스크롤 영역에 표시한다. */
   table({ children }) {
-    return <div className="campus-markdown-table"><table>{children}</table></div>;
+    return (
+      <div
+        className="campus-markdown-table"
+        tabIndex={0}
+        role="region"
+        aria-label="표 영역"
+      >
+        <table>{children}</table>
+      </div>
+    );
+  },
+  /** 긴 코드 블록을 키보드 포커스 가능한 가로 스크롤 영역으로 제공한다. */
+  pre({ children }) {
+    return (
+      <pre tabIndex={0} role="region" aria-label="코드 영역">
+        {children}
+      </pre>
+    );
   },
   /** 동적 이미지의 오류 처리만 작은 클라이언트 조각에 위임한다. */
   img({ src, alt, title }) {

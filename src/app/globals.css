@@ -252,6 +252,7 @@
 .campus-markdown pre { max-width: 100%; margin: 20px 0; padding: 18px 20px; overflow-x: auto; border-radius: 12px; background: var(--main-00); color: #dbe7f3; font-family: var(--font-geist-mono); font-size: 13.5px; line-height: 1.75; overflow-wrap: normal; }
 .campus-markdown :not(pre) > code { border-radius: 4px; padding: 2px 5px; background: #E6EDF4; font-size: .88em; }
 .campus-markdown-table { max-width: 100%; margin: 20px 0; overflow-x: auto; border: 1px solid #E3E9F0; border-radius: 12px; background: #FDFEFF; }
+.campus-markdown-table:focus-visible, .campus-markdown pre:focus-visible { outline: 2px solid var(--main-10); outline-offset: 2px; }
 .campus-markdown-table table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 14px; }
 .campus-markdown-table :is(th,td) { padding: 10px 16px; border-bottom: 1px solid #E3E9F0; text-align: left; white-space: nowrap; }
 .campus-markdown-table th { background: #F5F8FB; font-weight: 700; color: var(--gray-03); font-size: 13px; }
