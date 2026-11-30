@@ -65,7 +65,7 @@ let verifiedActorForCurrentSharedLease: {
   epoch: number
 } | null = null
 let nextMountedScreenOwnerRegistrationId = 1
-const mountedScreenOwners = new Map<number, number>()
+const mountedScreenOwners = new Map<number, number | "unsafe">()
 
 /**
  * 특정 송신 탭(`tabId`)의 Refresh 대기 추적기를 지정한 결과로 종료하고 타이머를 정리한다.
@@ -481,18 +481,26 @@ export function seedBrowserAuthActor(userId: number | null | undefined): void {
 export function registerMountedScreenOwner(
   userId: number | null | undefined
 ): () => void {
+  if (!isBrowserRuntime() || userId === null || userId === undefined) {
+    return () => {}
+  }
+
+  const registrationId = nextMountedScreenOwnerRegistrationId
+  nextMountedScreenOwnerRegistrationId += 1
+
   if (
-    !isBrowserRuntime() ||
     typeof userId !== "number" ||
     !Number.isSafeInteger(userId) ||
     userId <= 0
   ) {
-    return () => {}
+    // 안전 정수 범위를 벗어난 소유자 ID는 반올림 충돌 위험이 있으므로 검증 생략(fail-open) 대신 차단 상태('unsafe')로 등록한다.
+    mountedScreenOwners.set(registrationId, "unsafe")
+    return () => {
+      mountedScreenOwners.delete(registrationId)
+    }
   }
 
   seedBrowserAuthActor(userId)
-  const registrationId = nextMountedScreenOwnerRegistrationId
-  nextMountedScreenOwnerRegistrationId += 1
   mountedScreenOwners.set(registrationId, userId)
 
   return () => {
@@ -502,20 +510,59 @@ export function registerMountedScreenOwner(
 
 /**
  * 현재 마운트된 화면 소유자 등록 목록에서 요구되는 단일 소유자 ID를 조회한다.
- * 서로 다른 두 소유자가 동시에 등록된 비정상 상태면 `'conflict'`를 반환한다.
- * @returns 단일 소유자 ID, 미등록(`null`), 또는 충돌(`'conflict'`)
+ * 서로 다른 두 소유자가 동시에 등록되었거나 안전 정수 범위 밖 소유자가 등록된 경우 `'conflict'`를 반환한다.
+ * @returns 단일 소유자 ID, 미등록(`null`), 또는 충돌/비안전(`'conflict'`)
  */
 function resolveActiveMountedScreenOwner(): number | null | "conflict" {
   if (!isBrowserRuntime() || mountedScreenOwners.size === 0) {
     return null
   }
 
-  const distinctOwners = new Set(mountedScreenOwners.values())
+  const distinctOwners = new Set<number>()
+  for (const owner of mountedScreenOwners.values()) {
+    if (owner === "unsafe") {
+      return "conflict"
+    }
+    distinctOwners.add(owner)
+  }
+
   if (distinctOwners.size > 1) {
     return "conflict"
   }
 
   return [...distinctOwners][0] ?? null
+}
+
+/**
+ * 학교 이메일 인증 경로(`/api/auth/email/*?userId=...`)처럼 URL 쿼리에 대상 사용자 ID가 명시된 요청에서 소유자 ID를 추출한다.
+ * @param path 원본 API 요청 경로
+ * @param pathname 정규화된 pathname
+ * @returns 양의 안전 정수 사용자 ID, 미지정(`null`), 또는 비안전/무효 값(`'conflict'`)
+ */
+function extractExplicitQueryActorOwner(
+  path: `/${string}`,
+  pathname: string
+): number | null | "conflict" {
+  if (!pathname.startsWith("/api/auth/email/")) {
+    return null
+  }
+
+  const url = new URL(path, "https://campus-polio.local")
+  if (!url.searchParams.has("userId")) {
+    return null
+  }
+
+  const rawUserId = url.searchParams.get("userId")?.trim() ?? ""
+  if (!/^\d+$/.test(rawUserId)) {
+    return "conflict"
+  }
+
+  const parsedUserId = Number(rawUserId)
+  if (!Number.isSafeInteger(parsedUserId) || parsedUserId <= 0) {
+    return "conflict"
+  }
+
+  return parsedUserId
 }
 
 /**
@@ -601,11 +648,23 @@ export async function runWithVerifiedBrowserSessionActor<T>(
 ): Promise<T> {
   if (
     !isBrowserRuntime() ||
+    expectedActorId === null ||
+    expectedActorId === undefined
+  ) {
+    return action()
+  }
+
+  if (
     typeof expectedActorId !== "number" ||
     !Number.isSafeInteger(expectedActorId) ||
     expectedActorId <= 0
   ) {
-    return action()
+    throw new ApiError(
+      "세션 사용자 식별자를 안전하게 검증할 수 없어 요청을 중단했습니다.",
+      401,
+      undefined,
+      authErrorCodes.authRequired
+    )
   }
 
   if (knownBrowserActorId !== null && knownBrowserActorId !== expectedActorId) {
@@ -1486,14 +1545,25 @@ function refreshBrowserAccessToken(
       }
 
       if (refreshedActorId === null) {
-        const fallbackMe = await executeSingleApiRequest<unknown>(
-          authApiPaths.me,
-          {
+        let fallbackMe: ApiResponse<unknown>
+        try {
+          fallbackMe = await executeSingleApiRequest<unknown>(authApiPaths.me, {
             cache: "no-store",
             method: "GET",
             signal: refreshAbortController.signal,
+          })
+        } catch (fallbackMeError) {
+          if (
+            fallbackMeError instanceof ApiError &&
+            fallbackMeError.status === 401
+          ) {
+            throw new ApiError(
+              "인증 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+              502
+            )
           }
-        )
+          throw fallbackMeError
+        }
         if (!isBrowserRuntime() || refreshEpoch !== browserAuthEpoch) {
           return
         }
@@ -1771,7 +1841,26 @@ export async function apiRequest<TData>(
 
       try {
         const response = await executeSingleApiRequest<TData>(path, init)
-        completeBrowserAuthLifecycleMutation(lifecycleAction, response.data)
+        let lifecyclePayload: unknown = response.data
+        if (
+          lifecycleAction === "login" &&
+          extractActorIdFromData(lifecyclePayload) === null
+        ) {
+          try {
+            const loginMe = await executeSingleApiRequest<unknown>(
+              authApiPaths.me,
+              {
+                cache: "no-store",
+                method: "GET",
+                signal: init.signal,
+              }
+            )
+            lifecyclePayload = loginMe.data
+          } catch {
+            // 보조 조회 실패 시에도 로그인 자체의 성공 응답은 유지한다.
+          }
+        }
+        completeBrowserAuthLifecycleMutation(lifecycleAction, lifecyclePayload)
         return response
       } catch (lifecycleError) {
         if (
@@ -1787,8 +1876,18 @@ export async function apiRequest<TData>(
   }
 
   const mountedOwner = browserRuntime ? resolveActiveMountedScreenOwner() : null
+  const explicitQueryOwner = browserRuntime
+    ? extractExplicitQueryActorOwner(path, pathname)
+    : null
+  const hasOwnerConflict =
+    mountedOwner === "conflict" ||
+    explicitQueryOwner === "conflict" ||
+    (typeof mountedOwner === "number" &&
+      typeof explicitQueryOwner === "number" &&
+      mountedOwner !== explicitQueryOwner)
+
   if (
-    mountedOwner === "conflict" &&
+    hasOwnerConflict &&
     !isSafeReadOnlyMethod(init.method) &&
     !isRefreshExcludedAuthPathname(pathname)
   ) {
@@ -1800,7 +1899,12 @@ export async function apiRequest<TData>(
     )
   }
 
-  const boundOwnerId = typeof mountedOwner === "number" ? mountedOwner : null
+  const boundOwnerId =
+    typeof explicitQueryOwner === "number"
+      ? explicitQueryOwner
+      : typeof mountedOwner === "number"
+        ? mountedOwner
+        : null
   const actorIdAtStart = browserRuntime
     ? (boundOwnerId ?? knownBrowserActorId)
     : null

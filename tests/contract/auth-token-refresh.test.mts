@@ -1399,7 +1399,7 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
 
         await assert.rejects(
           () => apiRequest("/api/projects/1"),
-          (error: unknown) => error instanceof ApiError && error.status === 401
+          (error: unknown) => error instanceof ApiError && error.status === 502
         )
         assert.deepEqual(fallbackMeEvents, [])
       } finally {
@@ -2195,6 +2195,64 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           stalePeerChannel.close()
           unsubStale()
         }
+
+        // 안전 정수 범위를 초과한 소유자 ID(9007199254740992)가 전달되거나 학교 이메일 인증 ?userId=1 요청과 현재 쿠키 사용자(2)가 다르면 fail-closed(401)로 즉시 차단한다.
+        const unsafeGuardCalls: string[] = []
+        globalThis.fetch = async (input, init) => {
+          const url = String(input)
+          const method = (init?.method ?? "GET").toUpperCase()
+          unsafeGuardCalls.push(`${method} ${url}`)
+          if (url === "/api/users/me") {
+            return jsonResponse(200, {
+              data: { email: "userB@syu.ac.kr", id: 2, universityVerified: false },
+              success: true,
+            })
+          }
+          return jsonResponse(200, { data: { ok: true }, success: true })
+        }
+
+        await assert.rejects(
+          () =>
+            runWithVerifiedBrowserSessionActor(9007199254740992, () =>
+              apiRequest("/api/projects", {
+                body: { description: "", title: "비안전ID차단" },
+                method: "POST",
+              })
+            ),
+          (error: unknown) => error instanceof ApiError && error.status === 401
+        )
+        assert.deepEqual(unsafeGuardCalls, [])
+
+        const unregisterUnsafe = registerMountedScreenOwner(9007199254740992)
+        try {
+          await assert.rejects(
+            () =>
+              apiRequest("/api/profile", {
+                body: { nickname: "비안전ID프로필차단" },
+                method: "PATCH",
+              }),
+            (error: unknown) => error instanceof ApiError && error.status === 401
+          )
+        } finally {
+          unregisterUnsafe()
+        }
+        assert.deepEqual(unsafeGuardCalls, [])
+
+        // 학교 이메일 발송(?userId=1) 요청 시 현재 쿠키 세션이 계정 B(2)면 전송 전에 401로 차단된다.
+        await assert.rejects(
+          () =>
+            apiRequest("/api/auth/email/send?userId=1", {
+              body: { email: "userA@syu.ac.kr" },
+              method: "POST",
+            }),
+          (error: unknown) => error instanceof ApiError && error.status === 401
+        )
+        assert.equal(
+          unsafeGuardCalls.some((entry: string) =>
+            entry.startsWith("POST /api/auth/email/")
+          ),
+          false
+        )
       })
     })
   })

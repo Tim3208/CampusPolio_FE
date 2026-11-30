@@ -166,7 +166,7 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
 |---|---|---|
 | 타입 검사 | `npx tsc --noEmit --incremental false` | **통과 (`exit 0`)** |
 | 정적 린트 | `npm run lint` | **통과 (`0 errors / 0 warnings`)** |
-| 계약 및 인증/Refresh 자동화 테스트 | `npm run test:contract` | **통과 (`16/16`)** — `auth-token-refresh.test.mts` 6개 통합 스위트(정상 로그인·쿠키 요청, `ACCESS_TOKEN_EXPIRED` 자동 Refresh 및 GET/JSON/`FormData`/`204` 1회 재시도, 무-`success` 401 코드 보존 및 빈 `{}` Refresh 200 거부, `ReadableStream` 재시도 제외, 동시 요청 Single-flight 및 지연 도착 동시 401의 중복 Refresh·중복 만료 이벤트 방지, `ACCESS_TOKEN_INVALID`·`AUTH_REQUIRED`·`UNAUTHORIZED`·무코드 401 비재발급, 에디터 4개 코드 매핑, Refresh `401` 단일 초기화 이벤트 발행 및 Refresh 네트워크/`503` 미초기화 전파, 인증 경로 쿼리/슬래시 제외·재시도 후 재차 401 중단·`AbortSignal` 개별/사전 취소·로그아웃 시 진행 중 Refresh 즉시 `abort`·동일 탭/멀티탭 `BroadcastChannel`/응답 사용자 ID 불일치 시 이전 계정 쓰기 재전송 차단, SSR 다중 요청 격리 및 내장 Mock 세션 회전·`mock-other` 대학 인증 상태 보존·취소된 Mock 요청 쿠키 미변경) + 기존 계약 테스트 `10/10` 통과 |
+| 계약 및 인증/Refresh 자동화 테스트 | `npm run test:contract` | **통과 (`16/16`)** — `auth-token-refresh.test.mts` 6개 통합 스위트(정상 로그인·쿠키 요청, `ACCESS_TOKEN_EXPIRED` 자동 Refresh 및 GET/JSON/`FormData`/`204` 1회 재시도, 무-`success` 401 코드 보존 및 비JSON(HTML)·배열·비불리언 `success` Refresh 200 거부·선택 필드 생략 호환, `ReadableStream` 재시도 제외, 동시 요청 Single-flight 및 지연 도착 동시 401의 중복 Refresh·중복 만료 이벤트 방지, `ACCESS_TOKEN_INVALID`·`AUTH_REQUIRED`·`UNAUTHORIZED`·무코드 401 비재발급, 에디터 4개 코드 매핑, Refresh `401` 단일 초기화 이벤트 발행 및 Refresh 네트워크/`503` 미초기화 전파, 인증 경로 쿼리/슬래시 제외·재시도 후 재차 401 중단·`AbortSignal` 개별/사전 취소·로그아웃 시 진행 중 Refresh 즉시 `abort`·동일 탭/멀티탭 `BroadcastChannel`/Web Locks/응답 사용자 ID 불일치 시 이전 계정 쓰기·탈퇴·학교 이메일 인증 전송 차단, SSR 다중 요청 격리 및 내장 Mock 세션 회전·`mock-other` 대학 인증 상태 보존·취소된 Mock 요청 쿠키 미변경) + 기존 계약 테스트 `10/10` 통과 |
 | 방문 분석 단위 테스트 | `npm run test:analytics` | **통과 (`11/11`)** |
 | 프로덕션 앱 빌드 | `npm run build` | **통과 (`exit 0`, Next.js 16.4.6 Turbopack)** |
 | Storybook 기능·접근성(`a11y: error`) | `npm run test:storybook` | **통과 (`32개 파일 · 361/361 스토리`)** — `AppHeader`(재발급 성공·세션 만료 초기화·일시 장애 로그인 보존 포함 12개), `MypageAuthGate`(재발급 진입 및 `router.refresh()` SSR 복구·초기 Refresh 401 이동·503 복구 재시도·진입 후 세션 만료 시 입력 보존 및 배너 안내·멀티탭 타 계정 전환 시 폼 초기화·명시적 로그아웃 즉시 이동 신규 6개), `ProjectEditorForm`/`ProjectEditorPage`(세분화 인증 코드 복귀 및 파일 목록 자동 재발급 추가) 포함 전수 통과 |
@@ -282,4 +282,10 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
       - Refresh가 `204` 또는 `data.id` 생략 `200`으로 성공한 뒤 보조 조회한 `GET /api/users/me`에서 `401`이 반환된 경우를 Refresh 자체의 `401`(`didRefreshEndpointReturn401`)과 분리하여 `session-expired`가 오발행되지 않도록 수정함.
       - 요청 진행 중 인증 세대가 변경되었을 때 추가 네트워크 호출(3회 전송)이나 타 계정 응답 반환 없이 즉시 예외(비로그인 전환 시 `401`, 타 계정 전환 시 `409`)로 폐기하여 최대 1회 재시도 원칙과 계정 격리를 동시에 보장함.
       - Refresh `200` 응답에서 배열이나 문자열 `success` 등 비정상 본문을 형식 오류로 거부하도록 보강함.
-14. **14차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+14. **14차 독립 재검수 (`head 3985fcf`, 판정: `BLOCK` → 반영 완료):**
+    - **P0/P1 (`BLOCK` 항목 및 문서 정합 반영 완료):**
+      - `registerMountedScreenOwner` 및 `runWithVerifiedBrowserSessionActor`에 안전 정수 범위를 벗어난 숫자형 사용자 ID가 전달될 때 검증을 생략(fail-open)하지 않고 즉시 `401`로 차단(fail-closed)하도록 수정함.
+      - 학교 이메일 인증 요청(`/api/auth/email/*?userId=...`)에서도 쿼리의 `userId`를 소유자 기준으로 추출·강제하여 계정 전환 후 이전 계정의 이메일·인증번호가 새 계정 세션으로 전송되거나 재시도되지 않도록 차단함.
+      - Refresh가 `204` 등 무-ID 2xx로 성공한 뒤 보조 `/api/users/me`가 `401`을 반환할 때는 `status: 502`로 변환하고, 열린 마이페이지에서도 재확인 `401` 발생 시 본문을 닫지 않고 상단 만료 배너를 표시해 입력 유실을 방지함.
+      - 로그인 응답에 `data.id`가 생략된 경우 보조 `/api/users/me` 조회로 사용자 ID를 보완하며, `MypageAuthGate`도 `actorId`가 없는 `authenticated` 이벤트에서는 본문을 즉시 잠그지 않고 `/api/users/me` 재조회로 동일 계정 여부를 확인하도록 보강함.
+15. **15차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

@@ -243,6 +243,16 @@ export function MypageAuthGate({
         }
 
         if (error instanceof ApiError && error.status === 401) {
+          if (
+            gateStateRef.current === "allowed" &&
+            verifiedPathnameRef.current === currentPathname &&
+            (!isSsrUnverified || hasSamePathSnapshotRef.current)
+          ) {
+            // 이미 열려 있는 동일 하위 경로에서 재확인 401이 발생한 경우 입력 유실을 막기 위해 본문을 닫지 않고 상단 만료 배너를 표시한다.
+            setIsSessionExpired(true)
+            return
+          }
+
           updateVerifiedPathname(null)
           setIsSessionExpired(false)
           updateGateState("checking")
@@ -297,6 +307,7 @@ export function MypageAuthGate({
         }
 
         if (
+          typeof event.actorId === "number" &&
           expectedOwnerIdRef.current !== null &&
           event.actorId !== expectedOwnerIdRef.current
         ) {
@@ -304,6 +315,15 @@ export function MypageAuthGate({
           accountSwitchedLockedRef.current = true
           setIsSessionExpired(false)
           updateGateState("account-switched")
+          return
+        }
+
+        if (typeof event.actorId !== "number") {
+          // 로그인 응답에 사용자 ID가 생략된 경우에는 기존 본문을 성급히 닫지 않고 /api/users/me 재조회로 동일 계정 여부를 판별한다.
+          if (!isCurrentRouteContentVisible) {
+            updateGateState("checking")
+          }
+          setRetryCount((count) => count + 1)
           return
         }
 

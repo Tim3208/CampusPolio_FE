@@ -94,7 +94,7 @@ export const emailHandlers = [
     await record(request, requestGeneration);
     if (requestGeneration !== generation) return HttpResponse.error();
     const attempt = emailRequests.filter((item) => item.method === "GET").length;
-    if (current === "user-pending" || (current === "user-retry-pending" && attempt > 1)) await hold();
+    if (current === "user-pending" || (current === "user-retry-pending" && attempt === 2)) await hold();
     if (requestGeneration !== generation) return HttpResponse.error();
     if (current === "signed-out") return failure(401);
     if (current === "user-error" || current === "user-retry-error" || (current.startsWith("user-retry-") && attempt === 1)) return failure(404);
