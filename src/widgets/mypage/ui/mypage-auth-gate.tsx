@@ -131,9 +131,9 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         }
 
         if (
-          verifiedUserIdRef.current !== null &&
-          typeof event.actorId === "number" &&
-          event.actorId !== verifiedUserIdRef.current
+          verifiedUserIdRef.current === null ||
+          (typeof event.actorId === "number" &&
+            event.actorId !== verifiedUserIdRef.current)
         ) {
           accountSwitchedRef.current = true
           setIsSessionExpired(false)
@@ -143,13 +143,7 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
 
         setIsSessionExpired(false)
 
-        if (
-          gateStateRef.current !== "allowed" ||
-          typeof event.actorId !== "number"
-        ) {
-          if (gateStateRef.current !== "allowed") {
-            updateGateState("checking")
-          }
+        if (typeof event.actorId !== "number") {
           setRetryCount((count) => count + 1)
         }
         return

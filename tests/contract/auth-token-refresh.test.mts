@@ -473,6 +473,39 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
       )
       assert.equal(calls.length, 2)
       assert.deepEqual(events, [])
+
+      // success 필드가 불리언이 아닌 문자열("false")인 비정상 200 응답도 형식 오류로 거부한다.
+      calls.length = 0
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        calls.push({
+          body: init?.body,
+          cache: init?.cache,
+          contentType: new Headers(init?.headers).get("content-type"),
+          credentials: init?.credentials,
+          method: (init?.method ?? "GET").toUpperCase(),
+          url,
+        })
+
+        if (url === authApiPaths.refresh) {
+          return jsonResponse(200, { success: "false" })
+        }
+
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "Access Token 만료",
+          success: false,
+        })
+      }
+
+      await assert.rejects(
+        () => apiRequest("/api/users/me"),
+        (err: unknown) =>
+          err instanceof ApiError &&
+          err.status === 200 &&
+          err.message === "서버 응답 형식이 올바르지 않습니다."
+      )
+      assert.equal(calls.length, 2)
     } finally {
       unsubscribe()
     }
@@ -873,6 +906,61 @@ test("7·8단계 Refresh 실패 분기: Refresh 401만 인증 상태를 1회 초
         "GET /api/users/me",
         "POST /api/auth/refresh",
       ])
+
+      // 8-C. POST /api/auth/refresh를 직접 호출해 401을 받은 경우에도 session-expired 이벤트가 발행되며, 로그인 진행 중 후속 요청 401은 자동 Refresh를 시작하지 않아 로그인 성공 이벤트를 가리지 않는다.
+      events.length = 0
+      globalThis.fetch = async () =>
+        jsonResponse(401, {
+          code: authErrorCodes.authRequired,
+          message: "Refresh 만료",
+          success: false,
+        })
+
+      await assert.rejects(
+        () => apiRequest(authApiPaths.refresh, { method: "POST" }),
+        (error: unknown) => error instanceof ApiError && error.status === 401
+      )
+      assert.deepEqual(events, ["cleared:session-expired"])
+
+      events.length = 0
+      const inFlightLoginCalls: string[] = []
+      let finishLogin!: () => void
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        inFlightLoginCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+
+        if (url === authApiPaths.login) {
+          await new Promise<void>((resolve) => {
+            finishLogin = resolve
+          })
+          return jsonResponse(200, {
+            data: { email: "student@syu.ac.kr", id: 1, universityVerified: true },
+            success: true,
+          })
+        }
+
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "로그인 중 만료 응답",
+          success: false,
+        })
+      }
+
+      const pendingLogin = apiRequest(authApiPaths.login, {
+        body: { idToken: "new-login-token" },
+        method: "POST",
+      })
+      await assert.rejects(
+        () => apiRequest("/api/users/me"),
+        (error: unknown) => error instanceof ApiError && error.status === 401
+      )
+      finishLogin()
+      await pendingLogin
+      assert.deepEqual(inFlightLoginCalls, [
+        "POST /api/auth/login",
+        "GET /api/users/me",
+      ])
+      assert.deepEqual(events, ["authenticated"])
     } finally {
       unsubscribe()
     }

@@ -27,6 +27,8 @@ type BrowserAuthLifecycleAction = "login" | "logout" | "withdraw"
 
 let activeBrowserRefreshPromise: Promise<void> | null = null
 let activeBrowserRefreshAbortController: AbortController | null = null
+let activeBrowserLifecycleCount = 0
+let latestBrowserLifecycleSeq = 0
 let browserAuthEpoch = 0
 let completedBrowserRefreshSeq = 0
 let knownBrowserActorId: number | null = null
@@ -50,11 +52,15 @@ function isBrowserRuntime(): boolean {
     activeBrowserRefreshAbortController?.abort()
     activeBrowserRefreshAbortController = null
     activeBrowserRefreshPromise = null
+    activeBrowserLifecycleCount = 0
+    latestBrowserLifecycleSeq += 1
     browserAuthEpoch += 1
     completedBrowserRefreshSeq = 0
     knownBrowserActorId = null
 
     registerCrossTabAuthSyncHandler((message) => {
+      latestBrowserLifecycleSeq += 1
+
       if (message.type === "lifecycle-start") {
         advanceBrowserAuthEpochAndAbortRefresh({
           broadcast: false,
@@ -719,7 +725,11 @@ async function executeBrowserRefreshRequest(
     )
   }
 
-  if (!apiResponse || !isRecord(rawPayload)) {
+  if (
+    !apiResponse ||
+    !isRecord(rawPayload) ||
+    ("success" in rawPayload && typeof rawPayload.success !== "boolean")
+  ) {
     throw new ApiError("서버 응답 형식이 올바르지 않습니다.", response.status)
   }
 
@@ -748,7 +758,11 @@ function shouldAttemptBrowserTokenRefresh(
   requestEpochAtStart: number,
   actorIdAtStart: number | null
 ): error is ApiError {
-  if (!isBrowserRuntime() || lifecycleAction !== null) {
+  if (
+    !isBrowserRuntime() ||
+    lifecycleAction !== null ||
+    activeBrowserLifecycleCount > 0
+  ) {
     return false
   }
 
@@ -869,17 +883,22 @@ export async function apiRequest<TData>(
   init: ApiRequestInit = {}
 ): Promise<ApiResponse<TData>> {
   const browserRuntime = isBrowserRuntime()
+  const windowAtStart = browserRuntime ? lastBrowserWindowRef : null
   const pathname = extractApiPathname(path)
   const lifecycleAction = browserRuntime
     ? getBrowserAuthLifecycleAction(pathname, init.method)
     : null
 
   const actorIdBeforeLifecycle = browserRuntime ? knownBrowserActorId : null
+  let lifecycleSeqAtStart = 0
 
   if (lifecycleAction) {
     if (init.signal?.aborted) {
       throw createAbortError(init.signal)
     }
+    activeBrowserLifecycleCount += 1
+    latestBrowserLifecycleSeq += 1
+    lifecycleSeqAtStart = latestBrowserLifecycleSeq
     advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
   }
 
@@ -889,8 +908,11 @@ export async function apiRequest<TData>(
 
   try {
     const response = await executeSingleApiRequest<TData>(path, init)
-    if (!browserRuntime || browserAuthEpoch === requestEpochAtStart) {
-      completeBrowserAuthLifecycleMutation(lifecycleAction, response.data)
+    if (lifecycleAction) {
+      if (!browserRuntime || lifecycleSeqAtStart === latestBrowserLifecycleSeq) {
+        completeBrowserAuthLifecycleMutation(lifecycleAction, response.data)
+      }
+    } else if (!browserRuntime || browserAuthEpoch === requestEpochAtStart) {
       recordKnownActorFromUserQuery(
         pathname,
         init.method,
@@ -903,12 +925,27 @@ export async function apiRequest<TData>(
     if (
       lifecycleAction &&
       browserRuntime &&
-      browserAuthEpoch === requestEpochAtStart &&
+      lifecycleSeqAtStart === latestBrowserLifecycleSeq &&
       !(initialError instanceof ApiError && initialError.status === 401) &&
       knownBrowserActorId === null &&
       actorIdBeforeLifecycle !== null
     ) {
       knownBrowserActorId = actorIdBeforeLifecycle
+    }
+
+    if (
+      browserRuntime &&
+      pathname === authApiPaths.refresh &&
+      !init.signal?.aborted &&
+      browserAuthEpoch === requestEpochAtStart &&
+      activeBrowserLifecycleCount === 0 &&
+      initialError instanceof ApiError &&
+      initialError.status === 401
+    ) {
+      browserAuthEpoch += 1
+      completedBrowserRefreshSeq = 0
+      knownBrowserActorId = null
+      notifyAuthSessionCleared("session-expired", { broadcast: true })
     }
 
     if (
@@ -976,5 +1013,13 @@ export async function apiRequest<TData>(
     }
 
     return retriedResponse
+  } finally {
+    if (
+      lifecycleAction &&
+      lastBrowserWindowRef === windowAtStart &&
+      activeBrowserLifecycleCount > 0
+    ) {
+      activeBrowserLifecycleCount -= 1
+    }
   }
 }

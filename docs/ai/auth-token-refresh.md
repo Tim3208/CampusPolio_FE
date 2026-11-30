@@ -22,7 +22,7 @@
 | 테스트·스토리 | `tests/contract/auth-token-refresh.test.mts`, `src/widgets/header/ui/app-header.stories.tsx`, `src/widgets/mypage/ui/mypage-auth-gate.stories.tsx`, `src/widgets/project/ui/project-editor-page.stories.tsx` | 10대 필수 자동화 시나리오 검증 및 공통 헤더·마이페이지 인증 가드·프로젝트 에디터 토큰 갱신/세션 만료 UI 스토리 검증 |
 
 > [!NOTE]
-> 루트 [api.md](../../api.md)에는 이미 `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout` 경로와 응답 스키마(`ApiResponseAuthUserResponse`, `ApiResponseVoid`)가 포함되어 있으므로 확정 스키마 변경 근거 없이 `api.md`를 임의 수정하지 않는다.
+> 루트 [api.md](../../api.md)에는 이미 `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout` 경로와 응답 스키마(`ApiResponseLoginResponse`, `ApiResponseVoid`)가 포함되어 있으므로 확정 스키마 변경 근거 없이 `api.md`를 임의 수정하지 않는다.
 
 ---
 
@@ -79,7 +79,7 @@ sequenceDiagram
    - 로그인(`POST /api/auth/login`), 로그아웃(`POST /api/auth/logout`), 회원탈퇴(`DELETE /api/users/me`), 그리고 Refresh `401` 세션 만료가 발생할 때마다 현재 탭의 `browserAuthEpoch`를 증가시키고 `activeBrowserRefreshAbortController.abort()`로 진행 중인 `POST /api/auth/refresh` 요청을 취소하며, `BroadcastChannel("campuspolio:auth-session")`로 같은 출처의 다른 탭에도 세대 전환 신호(토큰·개인정보 미포함, 선택적 숫자형 `actorId`만 포함)를 즉시 전파한다.
    - 또한 `GET /api/users/me`, `POST /api/auth/login`, `POST /api/auth/refresh` 응답의 숫자형 사용자 ID(`data.id`)를 메모리에서 대조하여, `BroadcastChannel`을 사용할 수 없는 환경에서 다른 컨텍스트가 계정을 바꿨더라도 `refreshedActorId !== actorBeforeRefresh`이면 즉시 세대를 전환해 이전 계정의 요청이 새 계정으로 재전송되는 현상을 차단한다.
    - 같은 `browserAuthEpoch` 안에서 동시에 출발한 요청 중 두 번째 `401`이 첫 Refresh `200` 완료 직후 도착하면 `completedBrowserRefreshSeq > refreshSeqAtStart`로 중복 Refresh 없이 1회만 재시도하고, 반대로 첫 Refresh가 `401`로 실패해 세대가 이미 증가한 경우에는 뒤늦게 도착한 구 세대 `401`이 중복 Refresh나 중복 만료 이벤트를 일으키지 않게 차단한다.
-   - `success` 필드가 없는 비정상 HTTP 오류(예: `401 {"code":"ACCESS_TOKEN_EXPIRED"}`)에서도 최상위 `code`·`message`를 보존한다. `POST /api/auth/refresh`는 `204 No Content` 및 `api.md` 스키마(`ApiResponseAuthUserResponse`, 모든 필드 선택적)에 부합하는 JSON 객체 성공 응답을 허용하되, 비JSON 응답(HTML 게이트웨이 응답 등)이나 `success: false` 응답은 오류(`ApiError`)로 거부한다. 비-401 Refresh 오류에서는 인증 오류 코드를 노출하지 않아 상위 화면이 `5xx`를 `401`로 오인하지 않게 한다.
+   - `success` 필드가 없는 비정상 HTTP 오류(예: `401 {"code":"ACCESS_TOKEN_EXPIRED"}`)에서도 최상위 `code`·`message`를 보존한다. `POST /api/auth/refresh`는 `204 No Content` 및 `api.md` 스키마(`ApiResponseLoginResponse`, 모든 필드 선택적, `success`는 불리언)에 부합하는 JSON 객체 성공 응답을 허용하되, 비JSON 응답(HTML 게이트웨이 응답 등), 비불리언 `success` 필드(`{"success":"false"}`), 또는 `success: false` 응답은 오류(`ApiError`)로 거부한다. 비-401 Refresh 오류에서는 인증 오류 코드를 노출하지 않아 상위 화면이 `5xx`를 `401`로 오인하지 않게 한다.
 
 ### 2-3. Refresh 실패 분기 및 기존 화면 UX 호환 인증 상태 초기화
 
@@ -172,7 +172,7 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
 | 계약 및 인증/Refresh 자동화 테스트 | `npm run test:contract` | **통과 (`16/16`)** — `auth-token-refresh.test.mts` 6개 통합 스위트(정상 로그인·쿠키 요청, `ACCESS_TOKEN_EXPIRED` 자동 Refresh 및 GET/JSON/`FormData`/일반 `204` 1회 재시도, `DELETE /api/users/me` 수명주기 제외, 무-`success` 401 코드 보존 및 OpenAPI 호환 Refresh 응답 수용·비JSON HTML 200 거부, `ReadableStream` 재시도 제외, 동시 요청 Single-flight 및 지연 도착 동시 401의 중복 Refresh·중복 만료 이벤트 방지, `ACCESS_TOKEN_INVALID`·`AUTH_REQUIRED`·`UNAUTHORIZED`·무코드 401 비재발급, `isUnauthorizedStatusOrCode` 5xx 오분류 방지 및 에디터 4개 코드 매핑, Refresh `401` 단일 초기화 이벤트 발행 및 Refresh 네트워크/`503` 미초기화 전파, 인증 경로 쿼리/슬래시 제외·재시도 후 재차 401 중단·`AbortSignal` 개별/사전 취소·로그아웃 시 진행 중 Refresh 즉시 `abort`·동일 탭/멀티탭 `BroadcastChannel`/응답 사용자 ID 불일치 시 이전 계정 쓰기 재전송 차단, SSR 다중 요청 격리 및 내장 Mock 세션 회전·`mock-other` 대학 인증 상태 보존·취소된 Mock 요청 쿠키 미변경) + 기존 계약 테스트 `10/10` 통과 |
 | 방문 분석 단위 테스트 | `npm run test:analytics` | **통과 (`11/11`)** |
 | 프로덕션 앱 빌드 | `npm run build` | **통과 (`exit 0`, Next.js 16.4.6 Turbopack)** |
-| Storybook 기능·접근성(`a11y: error`) | `npm run test:storybook` | **통과 (`32개 파일 · 361/361 스토리`)** — `AppHeader`(재발급 성공·세션 만료 초기화·일시 장애 로그인 보존 포함 12개), `MypageAuthGate`(재발급 진입 및 `router.refresh()`·초기 Refresh 401 이동·503 복구 재시도·진입 후 세션 만료 시 입력 보존 및 배너 안내·명시적 로그아웃 즉시 이동·다른 탭 계정 전환 새로고침 안내 신규 6개), `ProjectEditorForm`/`ProjectEditorPage`(세분화 인증 코드 복귀 및 파일 목록 자동 재발급 추가) 포함 전수 통과 |
+| Storybook 기능·접근성(`a11y: error`) | `npm run test:storybook` | **통과 (`32개 파일 · 362/362 스토리`)** — `AppHeader`(재발급 성공·세션 만료 초기화·일시 장애 로그인 보존 포함 12개), `MypageAuthGate`(재발급 진입 및 `router.refresh()`·초기 Refresh 401 이동·503 복구 재시도·진입 후 세션 만료 시 입력 보존 및 배너 안내·명시적 로그아웃 즉시 이동·다른 탭 계정 전환 새로고침 안내·초기 확인 중 로그인 이벤트 수신 시 이전 계정 숨김 신규 7개), `ProjectEditorForm`/`ProjectEditorPage`(세분화 인증 코드 복귀 및 파일 목록 자동 재발급 추가) 포함 전수 통과 |
 | Storybook 시각 회귀 | `npm run test:visual` | **통과 (`10개 파일 · 12/12 기준 화면`)** |
 
 ### 4-2. 실서버 통합 확인 체크리스트 (Mock/단위 검증과 별도)

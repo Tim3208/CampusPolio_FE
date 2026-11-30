@@ -322,6 +322,38 @@ export const CrossTabAccountSwitchShowsReloadNotice: Story = {
   },
 }
 
+export const CrossTabLoginDuringInitialCheckHidesStaleContent: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("/api/users/me", async () => {
+          gateRequests.push({ method: "GET", pathname: "/api/users/me" })
+          await new Promise((resolve) => setTimeout(resolve, 120))
+          return HttpResponse.json({
+            data: {
+              email: "userB@syu.ac.kr",
+              id: 2,
+              universityVerified: true,
+            },
+            success: true,
+          })
+        }),
+      ],
+    },
+  },
+  /** 첫 인증 확인이 끝나기 전에 다른 탭 로그인 이벤트가 도착하면 이전 계정 SSR 본문을 열지 않고 계정 변경 안내를 표시한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    notifyAuthSessionAuthenticated({ actorId: 2, broadcast: false })
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "로그인 계정이 변경되었습니다"
+    )
+    expect(
+      canvas.queryByRole("heading", { name: "마이페이지 보호 영역" })
+    ).not.toBeInTheDocument()
+  },
+}
+
 export const ExplicitLogoutRedirectsImmediately: Story = {
   parameters: {
     msw: { handlers: createGateHandlers("explicit-logout") },
