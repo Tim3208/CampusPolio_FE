@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
@@ -16,6 +17,7 @@ type GateState = "checking" | "allowed" | "temporary-error"
 
 /**
  * 마이페이지 접근 전 브라우저 인증 상태를 확인하고 401과 일시 장애를 분리한다.
+ * 이미 진입한 뒤 세션이 만료(`session-expired`)되면 작성 중인 폼 입력을 잃지 않도록 본문을 유지한 채 상단 재로그인 안내 배너를 표시한다.
  * @param children 인증 성공 후 보여줄 마이페이지 화면
  * @returns 인증 확인 중 UI, 일시 오류 재시도 UI, 또는 마이페이지 화면
  */
@@ -23,8 +25,16 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
   const pathname = usePathname()
   const router = useRouter()
   const verifyRequestId = useRef(0)
+  const gateStateRef = useRef<GateState>("checking")
   const [gateState, setGateState] = useState<GateState>("checking")
+  const [isSessionExpired, setIsSessionExpired] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
+
+  /** 상태와 동기화된 ref를 함께 갱신해 비동기 구독 콜백이 최신 가드 상태를 읽게 한다. */
+  const updateGateState = useCallback((nextState: GateState) => {
+    gateStateRef.current = nextState
+    setGateState(nextState)
+  }, [])
 
   const getLoginRedirectHref = useCallback(() => {
     const nextPath = getSafeNextPath(pathname, appRoutes.mypage)
@@ -48,7 +58,8 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         await getCurrentUser({ cache: "no-store" })
 
         if (verifyRequestId.current === requestId) {
-          setGateState("allowed")
+          setIsSessionExpired(false)
+          updateGateState("allowed")
         }
       } catch (error) {
         if (verifyRequestId.current !== requestId) {
@@ -56,11 +67,13 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         }
 
         if (error instanceof ApiError && error.status === 401) {
+          setIsSessionExpired(false)
+          updateGateState("checking")
           router.replace(getLoginRedirectHref())
           return
         }
 
-        setGateState("temporary-error")
+        updateGateState("temporary-error")
       }
     }
 
@@ -71,22 +84,40 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         verifyRequestId.current += 1
       }
     }
-  }, [getLoginRedirectHref, retryCount, router])
+  }, [getLoginRedirectHref, retryCount, router, updateGateState])
 
   useEffect(() => {
     return subscribeAuthSession((event) => {
       verifyRequestId.current += 1
 
-      if (event.type === "cleared") {
-        setGateState("checking")
-        router.replace(getLoginRedirectHref())
+      if (event.type === "authenticated") {
+        setIsSessionExpired(false)
+
+        if (gateStateRef.current !== "allowed") {
+          updateGateState("checking")
+          setRetryCount((count) => count + 1)
+        }
+        return
       }
+
+      if (
+        event.reason === "logged-out" ||
+        gateStateRef.current !== "allowed"
+      ) {
+        setIsSessionExpired(false)
+        updateGateState("checking")
+        router.replace(getLoginRedirectHref())
+        return
+      }
+
+      // 이미 마이페이지 본문이 열린 상태(프로필 수정 등)에서 세션이 만료되면 입력 유실을 막기 위해 본문을 유지하고 배너로 안내한다.
+      setIsSessionExpired(true)
     })
-  }, [getLoginRedirectHref, router])
+  }, [getLoginRedirectHref, router, updateGateState])
 
   /** 일시적인 서버·네트워크 오류 이후 로그인 상태 확인을 다시 시도한다. */
   const handleRetry = () => {
-    setGateState("checking")
+    updateGateState("checking")
     setRetryCount((count) => count + 1)
   }
 
@@ -126,5 +157,33 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
     )
   }
 
-  return children
+  return (
+    <>
+      {isSessionExpired ? (
+        <section
+          aria-label="세션 만료 안내"
+          className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 md:px-8"
+        >
+          <div
+            role="status"
+            className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3"
+          >
+            <p className="font-medium">
+              로그인 세션이 만료되었습니다. 입력 중인 내용을 확인한 뒤 다시
+              로그인해 주세요.
+            </p>
+            <Button
+              asChild
+              size="sm"
+              variant="outline"
+              className="border-amber-400 bg-white font-semibold text-amber-950 hover:bg-amber-100"
+            >
+              <Link href={getLoginRedirectHref()}>다시 로그인하기</Link>
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {children}
+    </>
+  )
 }

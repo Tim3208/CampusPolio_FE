@@ -677,6 +677,70 @@ test("7·8단계 Refresh 실패 분기: Refresh 401만 인증 상태를 1회 초
       )
       assert.equal(calls401.length, 4)
 
+      // 7-B. Refresh 401로 이미 세션이 종료된 세대에서 뒤늦게 도착한 동시 요청의 401은 중복 Refresh나 중복 만료 이벤트를 일으키지 않는다.
+      events.length = 0
+      calls401.length = 0
+      let releaseLate401AfterDeadSession!: () => void
+
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        calls401.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+
+        if (url === authApiPaths.refresh) {
+          return jsonResponse(401, {
+            code: authErrorCodes.authRequired,
+            message: "Refresh Token 만료",
+            success: false,
+          })
+        }
+
+        if (url === "/api/projects/late-401") {
+          await new Promise<void>((resolve) => {
+            releaseLate401AfterDeadSession = resolve
+          })
+          return jsonResponse(401, {
+            code: authErrorCodes.accessTokenExpired,
+            message: "이미 만료된 세대의 지연 401",
+            success: false,
+          })
+        }
+
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "Access Token 만료",
+          success: false,
+        })
+      }
+
+      const firstDeadReq = apiRequest("/api/users/me")
+      const lateDeadReq = apiRequest("/api/projects/late-401")
+
+      await assert.rejects(
+        () => firstDeadReq,
+        (error: unknown) => error instanceof ApiError && error.status === 401
+      )
+      assert.deepEqual(events, ["cleared:session-expired"])
+      assert.equal(
+        calls401.filter((entry) => entry === "POST /api/auth/refresh").length,
+        1
+      )
+
+      releaseLate401AfterDeadSession()
+      await assert.rejects(
+        () => lateDeadReq,
+        (error: unknown) => error instanceof ApiError && error.status === 401
+      )
+      assert.deepEqual(
+        events,
+        ["cleared:session-expired"],
+        "이미 종료된 세대의 지연 401은 추가 session-expired 이벤트를 발행하지 않아야 합니다."
+      )
+      assert.equal(
+        calls401.filter((entry) => entry === "POST /api/auth/refresh").length,
+        1,
+        "이미 Refresh 401이 난 세대의 지연 401은 중복 Refresh를 호출하지 않아야 합니다."
+      )
+
       // 8-A. Refresh 서버 503 오류 -> 인증 상태 초기화 없음 & 503 ApiError 그대로 전파
       events.length = 0
       const calls503: string[] = []
@@ -1024,6 +1088,121 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       1,
       "계정 전환 이후 뒤늦게 도착한 이전 세대 401은 새 세션에서 Refresh를 시작하지 않아야 합니다."
     )
+
+    // 9-F. 멀티탭 격리(BroadcastChannel + Refresh 응답 사용자 ID 대조): 다른 탭에서 계정 B로 로그인하면 현재 탭의 계정 A 쓰기가 절대 재전송되지 않는다.
+    const crossTabCalls: string[] = []
+    let releaseCrossTabDelayed401!: () => void
+
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      crossTabCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+
+      if (url === "/api/users/me") {
+        return jsonResponse(200, {
+          data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+          success: true,
+        })
+      }
+
+      if (url === "/api/profile?cross-tab=broadcast") {
+        await new Promise<void>((resolve) => {
+          releaseCrossTabDelayed401 = resolve
+        })
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "탭1 계정 A 지연 401",
+          success: false,
+        })
+      }
+
+      return jsonResponse(200, { data: { updated: true }, success: true })
+    }
+
+    // 탭1이 계정 A(id=1)로 조회 중임을 확인
+    await apiRequest("/api/users/me")
+    const tab1WriteWithBroadcast = apiRequest(
+      "/api/profile?cross-tab=broadcast",
+      {
+        body: { nickname: "탭1계정A수정" },
+        method: "PATCH",
+      }
+    )
+
+    // 별도 탭(모듈 메모리 비공유)에서 BroadcastChannel로 계정 B(id=2) 로그인 알림 전파
+    const tab2Channel = new BroadcastChannel("campuspolio:auth-session")
+    try {
+      tab2Channel.postMessage({ actorId: 2, type: "authenticated" })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      releaseCrossTabDelayed401()
+      await assert.rejects(
+        () => tab1WriteWithBroadcast,
+        (error: unknown) => error instanceof ApiError && error.status === 401
+      )
+      assert.equal(
+        crossTabCalls.filter(
+          (entry) => entry === "PATCH /api/profile?cross-tab=broadcast"
+        ).length,
+        1,
+        "다른 탭에서 BroadcastChannel로 계정 전환이 전파되면 이전 탭의 쓰기가 재전송되지 않아야 합니다."
+      )
+      assert.equal(
+        crossTabCalls.filter((entry) => entry === "POST /api/auth/refresh")
+          .length,
+        0
+      )
+    } finally {
+      tab2Channel.close()
+    }
+
+    // BroadcastChannel 신호가 없는 환경이라도 Refresh 응답의 data.id(2)가 요청 시작 당시 사용자 ID(1)와 다르면 재전송을 차단한다.
+    const actorMismatchCalls: string[] = []
+    let firstActorMismatchPatch = true
+
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      actorMismatchCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+
+      if (url === "/api/users/me") {
+        return jsonResponse(200, {
+          data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+          success: true,
+        })
+      }
+
+      if (url === authApiPaths.refresh) {
+        return jsonResponse(200, {
+          data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
+          success: true,
+        })
+      }
+
+      if (url === "/api/profile?actor-mismatch=1" && firstActorMismatchPatch) {
+        firstActorMismatchPatch = false
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "계정 A 토큰 만료",
+          success: false,
+        })
+      }
+
+      return jsonResponse(200, { data: { updated: true }, success: true })
+    }
+
+    await apiRequest("/api/users/me")
+    await assert.rejects(
+      () =>
+        apiRequest("/api/profile?actor-mismatch=1", {
+          body: { nickname: "계정A작성값" },
+          method: "PATCH",
+        }),
+      (error: unknown) => error instanceof ApiError && error.status === 401
+    )
+    assert.deepEqual(actorMismatchCalls, [
+      "GET /api/users/me",
+      "PATCH /api/profile?actor-mismatch=1",
+      "POST /api/auth/refresh",
+    ])
   })
 })
 
@@ -1164,6 +1343,16 @@ test("10단계 로그아웃·SSR 격리·Mock 호환: SSR에서는 전역 상태
       () => apiRequest(authApiPaths.refresh, { method: "POST" }),
       (err) => err instanceof ApiError && err.status === 401 && err.code === "AUTH_REQUIRED"
     );
+
+    // 5. 사전 취소된 AbortSignal로 호출된 Mock Refresh는 쿠키를 변경하지 않고 즉시 중단된다.
+    cookieJar = "accessToken=mock-expired";
+    const abortedMockController = new AbortController();
+    abortedMockController.abort();
+    await assert.rejects(
+      () => apiRequest(authApiPaths.refresh, { method: "POST", signal: abortedMockController.signal }),
+      (err) => err instanceof Error && err.name === "AbortError"
+    );
+    assert.equal(cookieJar, "accessToken=mock-expired");
 
     unsubscribe();
   `

@@ -7,8 +7,10 @@ import {
 } from "@/shared/config"
 
 import {
+  broadcastCrossTabAuthSync,
   notifyAuthSessionAuthenticated,
   notifyAuthSessionCleared,
+  registerCrossTabAuthSyncHandler,
 } from "./auth-session"
 import {
   resolveMockApiExecution,
@@ -27,14 +29,57 @@ let activeBrowserRefreshPromise: Promise<void> | null = null
 let activeBrowserRefreshAbortController: AbortController | null = null
 let browserAuthEpoch = 0
 let completedBrowserRefreshSeq = 0
+let knownBrowserActorId: number | null = null
+let lastBrowserWindowRef: unknown = null
 
 /**
  * 현재 실행 환경이 브라우저 런타임인지 확인한다.
  * SSR 환경에서는 자동 Refresh 및 모듈 전역 상태 접근을 비활성화한다.
+ * 테스트 등에서 `window` 객체가 새로 교체된 경우 이전 런타임 상태를 초기화하고 멀티탭 채널을 다시 연결한다.
  * @returns 브라우저 런타임 여부
  */
 function isBrowserRuntime(): boolean {
-  return typeof window !== "undefined"
+  if (typeof window === "undefined") {
+    return false
+  }
+
+  const currentWindow = (globalThis as { window?: unknown }).window
+
+  if (lastBrowserWindowRef !== currentWindow) {
+    lastBrowserWindowRef = currentWindow
+    activeBrowserRefreshAbortController?.abort()
+    activeBrowserRefreshAbortController = null
+    activeBrowserRefreshPromise = null
+    browserAuthEpoch += 1
+    completedBrowserRefreshSeq = 0
+    knownBrowserActorId = null
+
+    registerCrossTabAuthSyncHandler((message) => {
+      if (message.type === "lifecycle-start") {
+        advanceBrowserAuthEpochAndAbortRefresh({
+          broadcast: false,
+          nextActorId: null,
+        })
+        return
+      }
+
+      if (message.type === "authenticated") {
+        advanceBrowserAuthEpochAndAbortRefresh({
+          broadcast: false,
+          nextActorId:
+            typeof message.actorId === "number" ? message.actorId : null,
+        })
+        return
+      }
+
+      advanceBrowserAuthEpochAndAbortRefresh({
+        broadcast: false,
+        nextActorId: null,
+      })
+    })
+  }
+
+  return true
 }
 
 /**
@@ -119,6 +164,24 @@ function extractApiPathname(path: `/${string}`): string {
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+/**
+ * 인증/사용자 응답의 `data.id`에서 양수 숫자형 사용자 ID를 추출한다.
+ * @param data 응답 `data` 필드 값
+ * @returns 사용자 ID 또는 `null`
+ */
+function extractActorIdFromData(data: unknown): number | null {
+  if (
+    isRecord(data) &&
+    typeof data.id === "number" &&
+    Number.isSafeInteger(data.id) &&
+    data.id > 0
+  ) {
+    return data.id
+  }
+
+  return null
 }
 
 /**
@@ -282,8 +345,54 @@ function syncBrowserMockSessionCookie(options: {
 }
 
 /**
+ * 취소된 `AbortSignal`로부터 표준 `AbortError` 예외 객체를 생성한다.
+ * @param signal 취소된 `AbortSignal`
+ * @returns 호출자에게 전달할 취소 예외 값
+ */
+function createAbortError(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) {
+    return signal.reason
+  }
+
+  if (typeof DOMException !== "undefined") {
+    return new DOMException("The operation was aborted.", "AbortError")
+  }
+
+  const fallback = new Error("The operation was aborted.")
+  fallback.name = "AbortError"
+  return fallback
+}
+
+/**
+ * 요청 pathname과 메서드가 세션 주체를 바꾸는 인증 수명주기 변경 동작인지 판별한다.
+ * @param pathname 정규화된 API pathname
+ * @param method HTTP 메서드 문자열
+ * @returns 인증 수명주기 변경 종류 또는 일반 요청 `null`
+ */
+function getBrowserAuthLifecycleAction(
+  pathname: string,
+  method: string | undefined
+): BrowserAuthLifecycleAction | null {
+  const normalizedMethod = (method ?? "GET").toUpperCase()
+
+  if (pathname === authApiPaths.login && normalizedMethod === "POST") {
+    return "login"
+  }
+
+  if (pathname === authApiPaths.logout && normalizedMethod === "POST") {
+    return "logout"
+  }
+
+  if (pathname === authApiPaths.me && normalizedMethod === "DELETE") {
+    return "withdraw"
+  }
+
+  return null
+}
+
+/**
  * 실행 환경에 맞춰 공유 Mock 저장소를 통해서만 Mock API 요청을 처리한다.
- * Server Action 실패 시 브라우저 로컬 저장소로 중복 재실행하지 않고 전송 오류를 호출자에게 전달한다.
+ * Server Action 대기 중 요청이 취소되거나 인증 세대가 바뀌면 늦게 도착한 세션 쿠키 반영을 차단한다.
  * @param path 요청 API path
  * @param init 요청 옵션
  * @returns 처리된 Mock 응답 또는 미처리 시 undefined
@@ -312,6 +421,15 @@ async function resolveRuntimeMockResponse<TData>(
     return execution.response
   }
 
+  if (init.signal?.aborted) {
+    throw createAbortError(init.signal)
+  }
+
+  const pathname = extractApiPathname(path)
+  const isLifecycleCall =
+    getBrowserAuthLifecycleAction(pathname, init.method) !== null
+  const mockEpochAtStart = browserAuthEpoch
+
   const explicitCookie = init.headers
     ? new Headers(init.headers).get("cookie")
     : null
@@ -329,8 +447,14 @@ async function resolveRuntimeMockResponse<TData>(
     path,
   })
 
+  if (init.signal?.aborted) {
+    throw createAbortError(init.signal)
+  }
+
   if (actionResult.ok) {
-    syncBrowserMockSessionCookie(actionResult)
+    if (isLifecycleCall || browserAuthEpoch === mockEpochAtStart) {
+      syncBrowserMockSessionCookie(actionResult)
+    }
     return actionResult.response
   }
 
@@ -344,25 +468,6 @@ async function resolveRuntimeMockResponse<TData>(
     actionResult.response,
     actionResult.code
   )
-}
-
-/**
- * 취소된 `AbortSignal`로부터 표준 `AbortError` 예외 객체를 생성한다.
- * @param signal 취소된 `AbortSignal`
- * @returns 호출자에게 전달할 취소 예외 값
- */
-function createAbortError(signal: AbortSignal): unknown {
-  if (signal.reason !== undefined) {
-    return signal.reason
-  }
-
-  if (typeof DOMException !== "undefined") {
-    return new DOMException("The operation was aborted.", "AbortError")
-  }
-
-  const fallback = new Error("The operation was aborted.")
-  fallback.name = "AbortError"
-  return fallback
 }
 
 /**
@@ -405,37 +510,14 @@ function waitForPromiseWithAbort<T>(
 }
 
 /**
- * 요청 pathname과 메서드가 세션 주체를 바꾸는 인증 수명주기 변경 동작인지 판별한다.
- * @param pathname 정규화된 API pathname
- * @param method HTTP 메서드 문자열
- * @returns 인증 수명주기 변경 종류 또는 일반 요청 `null`
- */
-function getBrowserAuthLifecycleAction(
-  pathname: string,
-  method: string | undefined
-): BrowserAuthLifecycleAction | null {
-  const normalizedMethod = (method ?? "GET").toUpperCase()
-
-  if (pathname === authApiPaths.login && normalizedMethod === "POST") {
-    return "login"
-  }
-
-  if (pathname === authApiPaths.logout && normalizedMethod === "POST") {
-    return "logout"
-  }
-
-  if (pathname === authApiPaths.me && normalizedMethod === "DELETE") {
-    return "withdraw"
-  }
-
-  return null
-}
-
-/**
  * 진행 중인 브라우저 토큰 재발급 요청을 네트워크 계층까지 취소하고 세대를 전환한다.
- * 로그인·로그아웃·회원탈퇴가 시작되거나 완료될 때 이전 세대의 늦은 Refresh `Set-Cookie`나 재전송이 섞이지 않게 한다.
+ * 현재 탭 또는 다른 탭에서 로그인·로그아웃·탈퇴·Refresh 401이 발생할 때 늦은 재발급이나 재전송이 섞이지 않게 한다.
+ * @param options 다른 탭으로의 시작 신호 전파 여부 및 갱신할 현재 사용자 ID
  */
-function advanceBrowserAuthEpochAndAbortRefresh(): void {
+function advanceBrowserAuthEpochAndAbortRefresh(options?: {
+  broadcast?: boolean
+  nextActorId?: number | null
+}): void {
   if (!isBrowserRuntime()) {
     return
   }
@@ -443,31 +525,77 @@ function advanceBrowserAuthEpochAndAbortRefresh(): void {
   browserAuthEpoch += 1
   completedBrowserRefreshSeq = 0
 
+  if (options && "nextActorId" in options) {
+    knownBrowserActorId = options.nextActorId ?? null
+  } else {
+    knownBrowserActorId = null
+  }
+
   const controller = activeBrowserRefreshAbortController
   activeBrowserRefreshAbortController = null
   activeBrowserRefreshPromise = null
   controller?.abort()
+
+  if (options?.broadcast) {
+    broadcastCrossTabAuthSync({ type: "lifecycle-start" })
+  }
 }
 
 /**
- * 로그인·로그아웃·회원탈퇴 요청이 성공했을 때 브라우저 인증 세션 세대와 구독 상태를 동기화한다.
+ * 로그인·로그아웃·회원탈퇴 요청이 성공했을 때 브라우저 인증 세션 세대와 멀티탭 구독 상태를 동기화한다.
  * @param action 완료된 인증 수명주기 변경 종류
+ * @param responseData 응답 데이터(로그인 시 사용자 ID 추출용)
  */
 function completeBrowserAuthLifecycleMutation(
-  action: BrowserAuthLifecycleAction | null
+  action: BrowserAuthLifecycleAction | null,
+  responseData?: unknown
 ): void {
   if (!action || !isBrowserRuntime()) {
     return
   }
 
-  advanceBrowserAuthEpochAndAbortRefresh()
+  const loggedInActorId =
+    action === "login" ? extractActorIdFromData(responseData) : null
+
+  advanceBrowserAuthEpochAndAbortRefresh({
+    broadcast: false,
+    nextActorId: loggedInActorId,
+  })
 
   if (action === "login") {
-    notifyAuthSessionAuthenticated()
+    notifyAuthSessionAuthenticated({
+      actorId: loggedInActorId,
+      broadcast: true,
+    })
     return
   }
 
-  notifyAuthSessionCleared("logged-out")
+  notifyAuthSessionCleared("logged-out", { broadcast: true })
+}
+
+/**
+ * `GET /api/users/me` 성공 응답에서 확인된 현재 세션 사용자 ID를 기록한다.
+ * @param pathname 정규화된 API pathname
+ * @param method HTTP 메서드 문자열
+ * @param responseData 응답 데이터
+ * @param requestEpochAtStart 요청 시작 당시의 인증 세대 번호
+ */
+function recordKnownActorFromUserQuery(
+  pathname: string,
+  method: string | undefined,
+  responseData: unknown,
+  requestEpochAtStart: number
+): void {
+  if (!isBrowserRuntime() || browserAuthEpoch !== requestEpochAtStart) {
+    return
+  }
+
+  if (pathname === authApiPaths.me && (method ?? "GET").toUpperCase() === "GET") {
+    const actorId = extractActorIdFromData(responseData)
+    if (actorId !== null) {
+      knownBrowserActorId = actorId
+    }
+  }
 }
 
 /**
@@ -531,11 +659,14 @@ async function executeSingleApiRequest<TData>(
 }
 
 /**
- * `POST /api/auth/refresh` 전용 요청을 수행하고 응답 형식을 엄격히 검증한다.
+ * `POST /api/auth/refresh` 전용 요청을 수행하고 응답 형식을 엄격히 검증한 뒤 재발급된 사용자 ID(있는 경우)를 반환한다.
  * HTTP 200에서 `success: true` wrapper가 없는 임의 객체(`{}` 등)는 유효한 재발급으로 인정하지 않는다.
  * @param signal 세션 전환 시 재발급 요청 자체를 중단하기 위한 내부 `AbortSignal`
+ * @returns 응답 본문에 포함된 사용자 ID 또는 `null`
  */
-async function executeBrowserRefreshRequest(signal: AbortSignal): Promise<void> {
+async function executeBrowserRefreshRequest(
+  signal: AbortSignal
+): Promise<number | null> {
   const mockResponse = await resolveRuntimeMockResponse(authApiPaths.refresh, {
     method: "POST",
     signal,
@@ -551,7 +682,7 @@ async function executeBrowserRefreshRequest(signal: AbortSignal): Promise<void> 
       )
     }
 
-    return
+    return extractActorIdFromData(mockResponse.data)
   }
 
   const response = await fetch(buildApiUrl(authApiPaths.refresh), {
@@ -562,7 +693,7 @@ async function executeBrowserRefreshRequest(signal: AbortSignal): Promise<void> 
   })
 
   if (response.status === 204) {
-    return
+    return null
   }
 
   const rawPayload = await readJsonPayload(response)
@@ -585,28 +716,40 @@ async function executeBrowserRefreshRequest(signal: AbortSignal): Promise<void> 
   if (!hasApiSuccessField(rawPayload) || rawPayload.success !== true) {
     throw new ApiError("서버 응답 형식이 올바르지 않습니다.", response.status)
   }
+
+  return extractActorIdFromData(apiResponse?.data)
 }
 
 /**
  * 발생한 오류가 브라우저에서 자동 Access Token 재발급을 수행할 조건을 충족하는지 판별한다.
- * 요청 시작 이후 인증 세대(`browserAuthEpoch`)가 바뀐 경우에는 재발급이나 재전송을 시작하지 않는다.
+ * 요청 시작 이후 인증 세대(`browserAuthEpoch`)나 세션 사용자(`knownBrowserActorId`)가 바뀐 경우에는 재발급을 시작하지 않는다.
  * @param pathname 정규화된 API pathname
  * @param init 원본 요청 옵션
  * @param error 첫 요청에서 발생한 예외
  * @param requestEpochAtStart 원본 요청을 시작할 때의 인증 세대 번호
+ * @param actorIdAtStart 원본 요청을 시작할 때 알고 있던 사용자 ID
  * @returns 자동 재발급 수행 대상 여부
  */
 function shouldAttemptBrowserTokenRefresh(
   pathname: string,
   init: ApiRequestInit,
   error: unknown,
-  requestEpochAtStart: number
+  requestEpochAtStart: number,
+  actorIdAtStart: number | null
 ): error is ApiError {
   if (!isBrowserRuntime()) {
     return false
   }
 
   if (browserAuthEpoch !== requestEpochAtStart) {
+    return false
+  }
+
+  if (
+    actorIdAtStart !== null &&
+    knownBrowserActorId !== null &&
+    actorIdAtStart !== knownBrowserActorId
+  ) {
     return false
   }
 
@@ -631,7 +774,8 @@ function shouldAttemptBrowserTokenRefresh(
 
 /**
  * 브라우저에서 Single-flight 방식으로 `POST /api/auth/refresh`를 단 1회만 실행하고 진행 중인 Promise를 공유한다.
- * Refresh API가 401을 반환한 경우에만 로그인 만료로 판정해 인증 상태를 초기화하며, 네트워크·5xx 오류는 초기화하지 않는다.
+ * Refresh API가 401을 반환하면 인증 세대를 즉시 전환해 지연 도착한 구 세대 401의 중복 재발급을 막고 인증 상태를 초기화한다.
+ * 또한 다른 탭의 계정 전환으로 재발급된 사용자 ID가 기존 사용자와 달라진 경우에도 세대를 전환해 타 계정 재전송을 차단한다.
  * @returns 토큰 재발급 완료 Promise
  */
 function refreshBrowserAccessToken(): Promise<void> {
@@ -640,16 +784,40 @@ function refreshBrowserAccessToken(): Promise<void> {
   }
 
   const refreshEpoch = browserAuthEpoch
+  const actorBeforeRefresh = knownBrowserActorId
   const refreshAbortController = new AbortController()
   activeBrowserRefreshAbortController = refreshAbortController
 
   const refreshTask = (async () => {
     try {
-      await executeBrowserRefreshRequest(refreshAbortController.signal)
+      const refreshedActorId = await executeBrowserRefreshRequest(
+        refreshAbortController.signal
+      )
 
-      if (isBrowserRuntime() && refreshEpoch === browserAuthEpoch) {
-        completedBrowserRefreshSeq += 1
+      if (!isBrowserRuntime() || refreshEpoch !== browserAuthEpoch) {
+        return
       }
+
+      if (
+        actorBeforeRefresh !== null &&
+        refreshedActorId !== null &&
+        refreshedActorId !== actorBeforeRefresh
+      ) {
+        // BroadcastChannel이 동작하지 않는 환경에서 다른 컨텍스트가 계정을 교체한 경우 세대를 바꿔 이전 요청 재전송을 차단한다.
+        browserAuthEpoch += 1
+        completedBrowserRefreshSeq = 0
+        knownBrowserActorId = refreshedActorId
+        notifyAuthSessionAuthenticated({
+          actorId: refreshedActorId,
+          broadcast: false,
+        })
+        return
+      }
+
+      if (refreshedActorId !== null) {
+        knownBrowserActorId = refreshedActorId
+      }
+      completedBrowserRefreshSeq += 1
     } catch (refreshError) {
       if (
         isBrowserRuntime() &&
@@ -658,7 +826,10 @@ function refreshBrowserAccessToken(): Promise<void> {
         refreshError instanceof ApiError &&
         refreshError.status === 401
       ) {
-        notifyAuthSessionCleared("session-expired")
+        browserAuthEpoch += 1
+        completedBrowserRefreshSeq = 0
+        knownBrowserActorId = null
+        notifyAuthSessionCleared("session-expired", { broadcast: true })
       }
 
       throw refreshError
@@ -686,21 +857,29 @@ export async function apiRequest<TData>(
   path: `/${string}`,
   init: ApiRequestInit = {}
 ): Promise<ApiResponse<TData>> {
+  const browserRuntime = isBrowserRuntime()
   const pathname = extractApiPathname(path)
-  const lifecycleAction = isBrowserRuntime()
+  const lifecycleAction = browserRuntime
     ? getBrowserAuthLifecycleAction(pathname, init.method)
     : null
 
   if (lifecycleAction) {
-    advanceBrowserAuthEpochAndAbortRefresh()
+    advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
   }
 
-  const requestEpochAtStart = isBrowserRuntime() ? browserAuthEpoch : 0
-  const refreshSeqAtStart = isBrowserRuntime() ? completedBrowserRefreshSeq : 0
+  const requestEpochAtStart = browserRuntime ? browserAuthEpoch : 0
+  const refreshSeqAtStart = browserRuntime ? completedBrowserRefreshSeq : 0
+  const actorIdAtStart = browserRuntime ? knownBrowserActorId : null
 
   try {
     const response = await executeSingleApiRequest<TData>(path, init)
-    completeBrowserAuthLifecycleMutation(lifecycleAction)
+    completeBrowserAuthLifecycleMutation(lifecycleAction, response.data)
+    recordKnownActorFromUserQuery(
+      pathname,
+      init.method,
+      response.data,
+      requestEpochAtStart
+    )
     return response
   } catch (initialError) {
     if (
@@ -708,7 +887,8 @@ export async function apiRequest<TData>(
         pathname,
         init,
         initialError,
-        requestEpochAtStart
+        requestEpochAtStart,
+        actorIdAtStart
       )
     ) {
       throw initialError
@@ -727,7 +907,11 @@ export async function apiRequest<TData>(
           throw createAbortError(init.signal)
         }
 
-        // 재발급 대기 중 로그인·로그아웃·탈퇴로 세션 세대가 바뀌어 내부 취소된 경우 원본 401 오류를 그대로 반환한다.
+        if (refreshError instanceof ApiError) {
+          throw refreshError
+        }
+
+        // 재발급 대기 중 로그인·로그아웃·탈퇴(현재 탭 또는 다른 탭)로 세션 세대가 바뀌어 내부 취소된 경우 원본 401 오류를 반환한다.
         if (browserAuthEpoch !== requestEpochAtStart) {
           throw initialError
         }
@@ -740,14 +924,25 @@ export async function apiRequest<TData>(
       throw createAbortError(init.signal)
     }
 
-    if (browserAuthEpoch !== requestEpochAtStart) {
+    if (
+      browserAuthEpoch !== requestEpochAtStart ||
+      (actorIdAtStart !== null &&
+        knownBrowserActorId !== null &&
+        actorIdAtStart !== knownBrowserActorId)
+    ) {
       throw initialError
     }
 
     const retriedResponse = await executeSingleApiRequest<TData>(path, init)
 
     if (browserAuthEpoch === requestEpochAtStart) {
-      completeBrowserAuthLifecycleMutation(lifecycleAction)
+      completeBrowserAuthLifecycleMutation(lifecycleAction, retriedResponse.data)
+      recordKnownActorFromUserQuery(
+        pathname,
+        init.method,
+        retriedResponse.data,
+        requestEpochAtStart
+      )
     }
 
     return retriedResponse

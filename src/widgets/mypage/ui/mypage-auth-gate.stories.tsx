@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw"
 import { expect, userEvent, waitFor, within } from "storybook/test"
 
 import { apiRequest } from "@/shared/api"
-import { authErrorCodes } from "@/shared/config"
+import { authApiPaths, authErrorCodes } from "@/shared/config"
 
 import { MypageAuthGate } from "./mypage-auth-gate"
 
@@ -13,6 +13,7 @@ type GateStoryScenario =
   | "refresh-unauthorized"
   | "refresh-server-error-then-recovered"
   | "in-page-session-expired"
+  | "explicit-logout"
 
 const gateRequests: { method: string; pathname: string }[] = []
 const gateState = {
@@ -36,7 +37,7 @@ function resetGateRequests() {
   }
 }
 
-/** 시나리오별 사용자 조회 및 토큰 재발급 MSW 핸들러를 생성한다. */
+/** 시나리오별 사용자 조회·토큰 재발급·로그아웃 MSW 핸들러를 생성한다. */
 function createGateHandlers(scenario: GateStoryScenario) {
   return [
     http.get("/api/users/me", () => {
@@ -131,6 +132,13 @@ function createGateHandlers(scenario: GateStoryScenario) {
         { status: 401 }
       )
     }),
+    http.post("/api/auth/logout", () => {
+      gateRequests.push({ method: "POST", pathname: "/api/auth/logout" })
+      return HttpResponse.json({
+        message: "로그아웃 완료",
+        success: true,
+      })
+    }),
   ]
 }
 
@@ -155,7 +163,7 @@ const meta = {
       story: { inline: false, height: "320px" },
       description: {
         component:
-          "마이페이지 진입 시 브라우저 인증 상태를 확인하는 클라이언트 가드입니다. 만료된 Access Token은 자동 재발급 후 통과시키며, Refresh 401과 일시적 서버 5xx 장애를 구분합니다.",
+          "마이페이지 진입 시 브라우저 인증 상태를 확인하는 클라이언트 가드입니다. 만료된 Access Token은 자동 재발급 후 통과시키며, 진입 후 세션 만료 시에는 작성 중인 폼 입력을 보존한 채 상단 배너로 재로그인을 안내합니다.",
       },
     },
   },
@@ -185,7 +193,7 @@ export const RedirectOnRefreshUnauthorized: Story = {
   parameters: {
     msw: { handlers: createGateHandlers("refresh-unauthorized") },
   },
-  /** Refresh API가 401을 반환하면 현재 경로를 next로 보존해 로그인 페이지로 이동한다. */
+  /** 초기 진입에서 Refresh API가 401을 반환하면 현재 경로를 next로 보존해 로그인 페이지로 이동한다. */
   play: async () => {
     await waitFor(() => {
       expect(getRouter().replace).toHaveBeenCalledWith(
@@ -225,14 +233,21 @@ export const TemporaryServerErrorRecovery: Story = {
   },
 }
 
-export const RedirectOnInPageSessionExpired: Story = {
+export const InPageSessionExpiredPreservesDraftAndShowsBanner: Story = {
   parameters: {
     msw: { handlers: createGateHandlers("in-page-session-expired") },
   },
   render: () => (
     <MypageAuthGate>
-      <main className="p-8">
+      <main className="space-y-4 p-8">
         <h1 className="text-xl font-bold text-gray-01">마이페이지 보호 영역</h1>
+        <label className="block text-sm font-semibold text-gray-01">
+          임시 닉네임 입력
+          <input
+            defaultValue="보존해야 하는 입력값"
+            className="mt-1 block rounded border border-slate-300 px-3 py-2 text-sm text-gray-01"
+          />
+        </label>
         <button
           type="button"
           onClick={() => {
@@ -247,7 +262,7 @@ export const RedirectOnInPageSessionExpired: Story = {
       </main>
     </MypageAuthGate>
   ),
-  /** 이미 진입한 뒤 화면 내부 요청에서 Refresh 401이 발생하면 보호 본문을 닫고 로그인으로 이동한다. */
+  /** 이미 진입한 뒤 화면 내 저장에서 Refresh 401이 발생하면 입력 중인 폼을 언마운트하지 않고 상단 재로그인 배너를 표시한다. */
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
@@ -256,6 +271,42 @@ export const RedirectOnInPageSessionExpired: Story = {
     await userEvent.click(
       canvas.getByRole("button", { name: "내부 만료 요청 실행" })
     )
+    await expect(
+      await canvas.findByRole("link", { name: "다시 로그인하기" })
+    ).toHaveAttribute("href", "/login?next=%2Fmypage%2Fsettings")
+    expect(canvas.getByLabelText("임시 닉네임 입력")).toHaveValue(
+      "보존해야 하는 입력값"
+    )
+    expect(getRouter().replace).not.toHaveBeenCalled()
+  },
+}
+
+export const ExplicitLogoutRedirectsImmediately: Story = {
+  parameters: {
+    msw: { handlers: createGateHandlers("explicit-logout") },
+  },
+  render: () => (
+    <MypageAuthGate>
+      <main className="p-8">
+        <h1 className="text-xl font-bold text-gray-01">마이페이지 보호 영역</h1>
+        <button
+          type="button"
+          onClick={() => {
+            void apiRequest(authApiPaths.logout, { method: "POST" })
+          }}
+        >
+          로그아웃 실행
+        </button>
+      </main>
+    </MypageAuthGate>
+  ),
+  /** 명시적 로그아웃이 실행되면 보호 본문을 닫고 즉시 로그인 페이지로 이동한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      await canvas.findByRole("heading", { name: "마이페이지 보호 영역" })
+    ).toBeVisible()
+    await userEvent.click(canvas.getByRole("button", { name: "로그아웃 실행" }))
     await waitFor(() => {
       expect(getRouter().replace).toHaveBeenCalledWith(
         "/login?next=%2Fmypage%2Fsettings"
