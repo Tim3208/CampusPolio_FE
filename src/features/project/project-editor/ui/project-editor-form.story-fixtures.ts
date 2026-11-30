@@ -4,7 +4,7 @@ import type { UserApiResponse } from "@/entities/user";
 export const editorProjectId = 4808;
 export const permanentThumbnailFixture = "https://cdn.campuspolio.example/permanent/projects/4808-cover.png";
 export const permanentInlineImageFixture = "/storybook/project-fixture.svg";
-export const ephemeralSignedPreviewUrl = "https://s3.ap-northeast-2.amazonaws.com/campuspolio-bucket/projects/4808/preview.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=storyfixture";
+export const ephemeralSignedPreviewUrl = "https://s3.ap-northeast-2.amazonaws.com/campuspolio-bucket/projects/4808/preview.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=storyfixture";
 export const publishableContentFixture = "캠퍼스 구성원이 프로젝트 과정과 검증 결과를 함께 공유하고 탐색할 수 있는 아카이브 본문입니다.";
 
 export const editorProjectFiles = [
@@ -41,6 +41,11 @@ export const editorProject = {
 
 export const unrestorableEditorProject = {
   ...editorProject,
+  content: `기존 본문에 만료되는 서명 이미지가 포함된 상태입니다. ![임시 본문 이미지](${ephemeralSignedPreviewUrl})`,
+} satisfies ProjectDetail;
+
+export const presignedThumbnailEditorProject = {
+  ...editorProject,
   thumbnailUrl: ephemeralSignedPreviewUrl,
 } satisfies ProjectDetail;
 
@@ -53,6 +58,7 @@ export const editorScenarios = [
   "load-not-found",
   "member-viewer",
   "ephemeral-origin",
+  "presigned-thumbnail-origin",
   "files-load-error-retry",
   "files-load-unauthorized",
   "files-load-forbidden-retry",

@@ -1,4 +1,7 @@
-import type { ProjectWriteField } from "@/entities/project"
+import {
+  MAX_PROJECT_THUMBNAIL_LENGTH,
+  type ProjectWriteField,
+} from "@/entities/project"
 import { ApiError } from "@/shared/api"
 
 import type { ProjectEditorDialogError } from "../ui/project-editor-error-dialog"
@@ -125,8 +128,7 @@ export function mapProjectEditorError(
         dialog: {
           action: "close",
           actionLabel: "확인",
-          description:
-            "대표 이미지 주소 입력란을 확인해주세요. 공개 등록에는 비어 있지 않은 영구 이미지 주소(최대 500자)가 필요합니다.",
+          description: `대표 이미지 주소 입력란을 확인해주세요. 대표 이미지 파일을 업로드하거나 유효한 이미지 주소(최대 ${MAX_PROJECT_THUMBNAIL_LENGTH.toLocaleString("ko-KR")}자)를 입력해주세요.`,
           title: "대표 이미지가 필요합니다",
         },
       }

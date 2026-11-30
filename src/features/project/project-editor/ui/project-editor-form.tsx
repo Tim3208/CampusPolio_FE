@@ -981,6 +981,10 @@ export function ProjectEditorForm({
 
         if (purpose === "THUMBNAIL") {
           setThumbnailPreviewAsset(asset);
+          setThumbnail(upload.fileUrl);
+          setFieldFeedback((current) =>
+            current?.field === "thumbnail" ? null : current,
+          );
         }
 
         uploadedCount += 1;
@@ -988,11 +992,11 @@ export function ProjectEditorForm({
 
       if (sourceLabel === "thumbnail") {
         setNotice(
-          "대표 이미지 파일을 업로드했습니다. 반환된 주소는 5분 미리보기 전용이므로 대표 이미지 저장값에는 자동 반영하지 않습니다.",
+          "대표 이미지 파일을 업로드하여 대표 이미지 주소에 반영했습니다. 조회 시 서버에서 30분마다 유효 주소로 갱신됩니다.",
         );
       } else if (sourceLabel === "inline") {
         setNotice(
-          "이미지를 프로젝트 파일로 업로드했습니다. 5분 유효 미리보기 URL은 본문 Markdown에 자동 삽입하지 않습니다.",
+          "이미지를 프로젝트 파일로 업로드했습니다. 본문 이미지 자동 갱신은 백엔드 수정 대기 중이므로 본문 Markdown에는 자동 삽입하지 않습니다.",
         );
       } else {
         setNotice(`${uploadedCount}개 이미지 파일을 업로드했습니다.`);
@@ -1115,6 +1119,11 @@ export function ProjectEditorForm({
       setThumbnailPreviewAsset((currentPreview) =>
         currentPreview?.fileId === asset.fileId ? null : currentPreview,
       );
+      if (asset.previewUrl) {
+        setThumbnail((currentThumbnail) =>
+          currentThumbnail === asset.previewUrl ? "" : currentThumbnail,
+        );
+      }
       setNotice(`${asset.name} 파일을 삭제했습니다.`);
     } catch (error) {
       const mapped = mapProjectEditorError(error, "delete");
@@ -1490,12 +1499,12 @@ export function ProjectEditorForm({
               </p>
               <p className="mt-1">
                 {originIssue === "thumbnail-ephemeral"
-                  ? "대표 이미지 주소가 만료되는 임시 URL 상태여서 원래 영구 저장값을 복원할 수 없습니다. 서명 파라미터를 임의로 자르거나 빈 값으로 덮어쓰면 데이터가 손실되므로, 확인된 영구 주소를 지정하기 전에는 전체 저장을 진행하지 않습니다."
+                  ? "대표 이미지 주소에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장할 수 없습니다. 대표 이미지 파일을 업로드하거나 유효한 이미지 주소를 지정해주세요."
                   : originIssue === "description-ephemeral"
                     ? "프로젝트 요약 설명에 만료되는 임시 파일 URL이 포함되어 있어 데이터 손실 방지를 위해 전체 저장을 중단합니다."
                     : originIssue === "title-ephemeral" || originIssue === "tags-ephemeral"
                       ? "제목 또는 태그에 만료되는 임시 파일 URL이 포함되어 있어 전체 저장을 중단합니다."
-                      : "본문에 만료되는 임시 이미지·파일 URL이 포함되어 있습니다. 영구 이미지 주소를 확인하기 전에는 데이터 손실 방지를 위해 전체 저장을 중단합니다."}
+                      : "본문에 만료되는 임시 이미지·파일 URL이 포함되어 있습니다. 본문 이미지 자동 갱신 계약이 확정되기 전에는 데이터 손실 방지를 위해 전체 저장을 중단합니다."}
               </p>
             </div>
           ) : null}
@@ -1582,7 +1591,8 @@ export function ProjectEditorForm({
                     대표 이미지 주소
                   </label>
                   <span className="text-xs font-medium text-slate-600">
-                    공개 등록 시 필수 · 최대 {MAX_PROJECT_THUMBNAIL_LENGTH}자
+                    공개 등록 시 필수 · 최대{" "}
+                    {MAX_PROJECT_THUMBNAIL_LENGTH.toLocaleString("ko-KR")}자
                   </span>
                 </div>
                 <div className="mt-3 flex flex-col gap-3 sm:flex-row">
@@ -1598,7 +1608,7 @@ export function ProjectEditorForm({
                     aria-invalid={
                       fieldFeedback?.field === "thumbnail" || undefined
                     }
-                    placeholder="영구 참조 가능한 대표 이미지 URL을 입력하세요 (초안 저장은 비워둘 수 있음)"
+                    placeholder="대표 이미지 파일을 업로드하거나 이미지 URL을 입력하세요 (초안 저장은 비워둘 수 있음)"
                     className="h-12 min-w-0 flex-1 border border-slate-400 bg-white px-3 text-sm font-medium text-slate-950 outline-none transition placeholder:text-slate-500 focus:border-main-10 focus:ring-2 focus:ring-main-20"
                   />
                   <button
@@ -1612,7 +1622,7 @@ export function ProjectEditorForm({
                   </button>
                 </div>
                 <p className="mt-2 text-xs leading-5 text-slate-600">
-                  파일 업로드는 서버에 대표 이미지 목적(`THUMBNAIL`)으로 등록하고 5분 미리보기만 제공하며, 만료되는 임시 URL로 기존 대표 이미지 저장값을 덮어쓰지 않습니다.
+                  대표 이미지 파일을 업로드하면 주소가 자동 반영됩니다. 서버에서 S3 기준으로 저장하며 조회 시 30분마다 유효 주소로 갱신합니다.
                 </p>
                 {thumbnailPreviewAsset ? (
                   <div className="mt-3 flex items-center gap-3 rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
