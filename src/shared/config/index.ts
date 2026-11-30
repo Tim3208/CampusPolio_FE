@@ -3,6 +3,7 @@ export {
   authErrorCodes,
   isRefreshExcludedAuthPathname,
   isUnauthorizedAuthErrorCode,
+  isUnauthorizedStatusOrCode,
   type AuthErrorCode,
 } from "./auth"
 export { buildApiUrl, publicEnv } from "./env"

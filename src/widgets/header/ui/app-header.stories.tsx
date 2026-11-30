@@ -141,7 +141,7 @@ export const TransientRefreshFailureKeepsAuthenticatedUi: Story = {
   render: () => (
     <>
       <AppHeader />
-      <button type="button" onClick={() => notifyAuthSessionAuthenticated()}>
+      <button type="button" onClick={() => notifyAuthSessionAuthenticated({ actorId: 1 })}>
         로그인 상태 반영
       </button>
       <button

@@ -166,7 +166,7 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
 | 계약 및 인증/Refresh 자동화 테스트 | `npm run test:contract` | **통과 (`16/16`)** — `auth-token-refresh.test.mts` 6개 통합 스위트(정상 로그인·쿠키 요청, `ACCESS_TOKEN_EXPIRED` 자동 Refresh 및 GET/JSON/`FormData`/`204` 1회 재시도, 무-`success` 401 코드 보존 및 빈 `{}` Refresh 200 거부, `ReadableStream` 재시도 제외, 동시 요청 Single-flight 및 지연 도착 동시 401의 중복 Refresh·중복 만료 이벤트 방지, `ACCESS_TOKEN_INVALID`·`AUTH_REQUIRED`·`UNAUTHORIZED`·무코드 401 비재발급, 에디터 4개 코드 매핑, Refresh `401` 단일 초기화 이벤트 발행 및 Refresh 네트워크/`503` 미초기화 전파, 인증 경로 쿼리/슬래시 제외·재시도 후 재차 401 중단·`AbortSignal` 개별/사전 취소·로그아웃 시 진행 중 Refresh 즉시 `abort`·동일 탭/멀티탭 `BroadcastChannel`/응답 사용자 ID 불일치 시 이전 계정 쓰기 재전송 차단, SSR 다중 요청 격리 및 내장 Mock 세션 회전·`mock-other` 대학 인증 상태 보존·취소된 Mock 요청 쿠키 미변경) + 기존 계약 테스트 `10/10` 통과 |
 | 방문 분석 단위 테스트 | `npm run test:analytics` | **통과 (`11/11`)** |
 | 프로덕션 앱 빌드 | `npm run build` | **통과 (`exit 0`, Next.js 16.4.6 Turbopack)** |
-| Storybook 기능·접근성(`a11y: error`) | `npm run test:storybook` | **통과 (`32개 파일 · 360/360 스토리`)** — `AppHeader`(재발급 성공·세션 만료 초기화·일시 장애 로그인 보존 포함 12개), `MypageAuthGate`(재발급 진입·초기 Refresh 401 이동·503 복구 재시도·진입 후 세션 만료 시 입력 보존 및 배너 안내·명시적 로그아웃 즉시 이동 신규 5개), `ProjectEditorForm`/`ProjectEditorPage`(세분화 인증 코드 복귀 및 파일 목록 자동 재발급 추가) 포함 전수 통과 |
+| Storybook 기능·접근성(`a11y: error`) | `npm run test:storybook` | **통과 (`32개 파일 · 361/361 스토리`)** — `AppHeader`(재발급 성공·세션 만료 초기화·일시 장애 로그인 보존 포함 12개), `MypageAuthGate`(재발급 진입 및 `router.refresh()` SSR 복구·초기 Refresh 401 이동·503 복구 재시도·진입 후 세션 만료 시 입력 보존 및 배너 안내·멀티탭 타 계정 전환 시 폼 초기화·명시적 로그아웃 즉시 이동 신규 6개), `ProjectEditorForm`/`ProjectEditorPage`(세분화 인증 코드 복귀 및 파일 목록 자동 재발급 추가) 포함 전수 통과 |
 | Storybook 시각 회귀 | `npm run test:visual` | **통과 (`10개 파일 · 12/12 기준 화면`)** |
 
 ### 4-2. 실서버 통합 확인 체크리스트 (Mock/단위 검증과 별도)
@@ -199,4 +199,13 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - Refresh `401` 발생 시에도 `browserAuthEpoch`를 즉시 증가시켜 같은 만료 세대의 지연 `401`이 중복 Refresh나 중복 `session-expired` 이벤트를 일으키지 않게 함.
      - `MypageAuthGate`에서 `authenticated` 이벤트 수신 시 비허용 상태면 재조회를 시작하고, 조회 `401` 시 `checking` 전환 후 리다이렉트하도록 정리함.
      - 브라우저 Mock Server Action 경로에서 `signal.aborted` 및 요청 전후 `browserAuthEpoch` 일치를 확인한 뒤에만 쿠키를 반영하도록 보강함.
-3. **3차 독립 재검수:** 아래에 결과를 이어서 기록한다.
+3. **3차 독립 재검수 (`head 45bef97`, 판정: `BLOCK` → 반영 완료):**
+   - **P0 (반영 완료):**
+     - `POST /api/auth/refresh` 응답에서 `ApiResponseLoginResponse.data.id`(양수 사용자 ID)를 필수로 검증(`204`·무-ID `200` 거부)하고, 비-읽기 요청(`POST`·`PATCH`·`PUT`·`DELETE`)은 요청 시작 전 확인된 사용자 ID(`actorIdAtStart`)와 재발급 후 사용자 ID가 일치할 때만 재전송하도록 보강함(탈퇴 요청 시작 전 사용자 ID 스냅샷 및 SSR 초기 사용자 ID 시드 포함).
+     - `MypageAuthGate`가 `authenticated` 이벤트 수신 시 이전 사용자 ID와 다른 계정(또는 미확인 주체)이면 하위 폼 트리를 즉시 폐기·재마운트하고 `router.refresh()`로 새 계정 데이터를 다시 조회하도록 수정함.
+   - **P1 (함께 반영):**
+     - 탭 간 `refresh-start`·`refresh-succeeded`·`refresh-failed` 조율을 추가해 동시 탭 Refresh Token 회전 경합 `401`을 복구함.
+     - `MypageAuthGate` 초기 진입에서 브라우저 토큰 재발급으로 복구된 경우 `router.refresh()`를 호출해 SSR 단계에서 만료로 실패했던 마이페이지 데이터를 자동 갱신함.
+     - `isUnauthorizedStatusOrCode`로 `5xx` 등 비-401 HTTP 상태에 인증 코드 문자열이 섞여도 로그인 만료로 오판하지 않게 분리함.
+     - Mock 수명주기 요청에서도 `browserAuthEpoch === mockEpochAtStart` 및 최신 세대 일치 시에만 쿠키와 완료 이벤트를 반영함.
+4. **4차 최종 독립 재검수:** 아래에 결과를 기록한다.

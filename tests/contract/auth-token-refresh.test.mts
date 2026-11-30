@@ -623,6 +623,13 @@ test("5·6단계 비재발급 코드 분기: ACCESS_TOKEN_INVALID, AUTH_REQUIRED
       "save"
     )
     assert.equal(mapped.dialog.action, "login")
+
+    // 5xx 서버 장애 응답에 인증 오류 코드 문자열이 섞여 있더라도 로그인 만료로 오판하지 않는다.
+    const mapped503 = mapProjectEditorError(
+      new ApiError("일시 장애", 503, { code, success: false }, code),
+      "save"
+    )
+    assert.equal(mapped503.dialog.action, "close")
   }
 })
 
@@ -940,13 +947,45 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
     )
     assert.deepEqual(abortCalls, ["GET /api/projects/1"])
 
+    // 9-C-2. 요청 시작 당시 확인된 사용자 ID가 없는 새 탭 상태(actorIdAtStart === null)에서 발생한 쓰기/삭제 요청은 미검증 세션으로 자동 재시도하지 않는다.
+    await withBrowserRuntime(async () => {
+      const unknownActorWriteCalls: string[] = []
+      globalThis.fetch = async (input, init) => {
+        unknownActorWriteCalls.push(
+          `${(init?.method ?? "GET").toUpperCase()} ${String(input)}`
+        )
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "만료됨",
+          success: false,
+        })
+      }
+      await assert.rejects(
+        () =>
+          apiRequest("/api/profile", {
+            body: { nickname: "미확인주체쓰기" },
+            method: "PATCH",
+          }),
+        (error: unknown) => error instanceof ApiError && error.status === 401
+      )
+      assert.deepEqual(unknownActorWriteCalls, ["PATCH /api/profile"])
+    })
+
     // 9-D. Refresh 대기 도중 명시적 로그아웃이 시작되면 진행 중인 Refresh fetch가 즉시 abort되고 만료 전 쓰기 요청도 재전송하지 않는다.
     const logoutRaceCalls: string[] = []
     let capturedRefreshSignal: AbortSignal | null | undefined
 
     globalThis.fetch = async (input, init) => {
       const url = String(input)
-      logoutRaceCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+      const method = (init?.method ?? "GET").toUpperCase()
+      logoutRaceCalls.push(`${method} ${url}`)
+
+      if (url === "/api/users/me" && method === "GET") {
+        return jsonResponse(200, {
+          data: { email: "s@syu.ac.kr", id: 1, universityVerified: true },
+          success: true,
+        })
+      }
 
       if (url === authApiPaths.logout) {
         return jsonResponse(200, { message: "로그아웃 완료", success: true })
@@ -974,6 +1013,7 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       })
     }
 
+    await apiRequest("/api/users/me")
     const pendingWrite = apiRequest("/api/projects/77", {
       body: { title: "초안" },
       method: "PATCH",
@@ -1006,7 +1046,15 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
 
     globalThis.fetch = async (input, init) => {
       const url = String(input)
-      switchCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+      const method = (init?.method ?? "GET").toUpperCase()
+      switchCalls.push(`${method} ${url}`)
+
+      if (url === "/api/users/me" && method === "GET") {
+        return jsonResponse(200, {
+          data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+          success: true,
+        })
+      }
 
       if (url === authApiPaths.login) {
         return jsonResponse(200, {
@@ -1052,6 +1100,7 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       return jsonResponse(200, { data: { updated: true }, success: true })
     }
 
+    await apiRequest("/api/users/me")
     const userAWaitingRefresh = apiRequest("/api/profile", {
       body: { nickname: "계정A닉네임" },
       method: "PATCH",
@@ -1203,6 +1252,146 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       "PATCH /api/profile?actor-mismatch=1",
       "POST /api/auth/refresh",
     ])
+
+    // 회원탈퇴(DELETE /api/users/me) 역시 요청 시작 전 사용자 ID(1)와 Refresh 응답 사용자 ID(2)가 다르면 절대 재전송되지 않는다.
+    const withdrawMismatchCalls: string[] = []
+    let firstWithdrawAttempt = true
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? "GET").toUpperCase()
+      withdrawMismatchCalls.push(`${method} ${url}`)
+
+      if (url === "/api/users/me" && method === "GET") {
+        return jsonResponse(200, {
+          data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+          success: true,
+        })
+      }
+
+      if (url === authApiPaths.refresh) {
+        return jsonResponse(200, {
+          data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
+          success: true,
+        })
+      }
+
+      if (url === "/api/users/me" && method === "DELETE" && firstWithdrawAttempt) {
+        firstWithdrawAttempt = false
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "계정 A 탈퇴 요청 만료",
+          success: false,
+        })
+      }
+
+      return new Response(null, { status: 204 })
+    }
+
+    await apiRequest("/api/users/me")
+    await assert.rejects(
+      () => apiRequest("/api/users/me", { method: "DELETE" }),
+      (error: unknown) => error instanceof ApiError && error.status === 401
+    )
+    assert.deepEqual(withdrawMismatchCalls, [
+      "GET /api/users/me",
+      "DELETE /api/users/me",
+      "POST /api/auth/refresh",
+    ])
+
+    // Refresh 응답이 204이거나 data.id가 누락된 200 응답이면 유효 재발급으로 인정하지 않고 재시도를 차단한다.
+    for (const invalidRefreshRes of [
+      () => new Response(null, { status: 204 }),
+      () => jsonResponse(200, { success: true }),
+    ]) {
+      const missingIdCalls: string[] = []
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        missingIdCalls.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`)
+        if (url === authApiPaths.refresh) {
+          return invalidRefreshRes()
+        }
+        return jsonResponse(401, {
+          code: authErrorCodes.accessTokenExpired,
+          message: "만료됨",
+          success: false,
+        })
+      }
+
+      await assert.rejects(
+        () => apiRequest("/api/projects/1"),
+        (error: unknown) =>
+          error instanceof ApiError &&
+          error.message === "서버 응답 형식이 올바르지 않습니다."
+      )
+      assert.equal(missingIdCalls.length, 2)
+    }
+
+    // 멀티탭 동시 Refresh 경합: 상대 탭이 먼저 회전시켜 현재 탭 Refresh가 401을 받아도 상대 탭 refresh-succeeded 신호로 복구되어 재시도에 성공한다.
+    await withBrowserRuntime(async () => {
+      const raceEvents: string[] = []
+      const unsubRace = subscribeAuthSession((event) => {
+        raceEvents.push(
+          event.type === "cleared" ? `cleared:${event.reason}` : event.type
+        )
+      })
+      const peerChannel = new BroadcastChannel("campuspolio:auth-session")
+      try {
+        const rotationCalls: string[] = []
+        let peerRefreshed = false
+
+        globalThis.fetch = async (input, init) => {
+          const url = String(input)
+          const method = (init?.method ?? "GET").toUpperCase()
+          rotationCalls.push(`${method} ${url}`)
+
+          if (url === "/api/users/me" && method === "GET" && !peerRefreshed) {
+            return jsonResponse(401, {
+              code: authErrorCodes.accessTokenExpired,
+              message: "만료됨",
+              success: false,
+            })
+          }
+
+          if (url === authApiPaths.refresh) {
+            // 상대 탭이 동시에 refresh-start 후 refresh-succeeded로 토큰을 회전시킨 상황을 재현
+            peerChannel.postMessage({
+              tabId: "peer-tab-rotation",
+              type: "refresh-start",
+            })
+            await new Promise((resolve) => setTimeout(resolve, 15))
+            peerRefreshed = true
+            peerChannel.postMessage({
+              actorId: 1,
+              tabId: "peer-tab-rotation",
+              type: "refresh-succeeded",
+            })
+            await new Promise((resolve) => setTimeout(resolve, 15))
+            return jsonResponse(401, {
+              code: authErrorCodes.authRequired,
+              message: "이미 회전된 Refresh Token",
+              success: false,
+            })
+          }
+
+          return jsonResponse(200, {
+            data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+            success: true,
+          })
+        }
+
+        const recoveredMe = await apiRequest<{ id: number }>("/api/users/me")
+        assert.equal(recoveredMe.data?.id, 1)
+        assert.deepEqual(raceEvents, [])
+        assert.deepEqual(rotationCalls, [
+          "GET /api/users/me",
+          "POST /api/auth/refresh",
+          "GET /api/users/me",
+        ])
+      } finally {
+        peerChannel.close()
+        unsubRace()
+      }
+    })
   })
 })
 

@@ -11,7 +11,7 @@ import {
   type Profile,
   type ProfileFormValues,
 } from "@/entities/profile"
-import { ApiError } from "@/shared/api"
+import { ApiError, seedBrowserAuthActor } from "@/shared/api"
 import { cn } from "@/shared/lib/utils"
 import { Button } from "@/shared/ui/button"
 import { Input } from "@/shared/ui/input"
@@ -131,6 +131,7 @@ function getProfileValidationError(values: ProfileFormValues) {
  */
 export function ProfileSettingsForm({ profile }: ProfileSettingsFormProps) {
   const router = useRouter()
+  seedBrowserAuthActor(profile?.userId)
   const [values, setValues] = useState<ProfileFormValues>(() =>
     createProfileFormValues(profile)
   )

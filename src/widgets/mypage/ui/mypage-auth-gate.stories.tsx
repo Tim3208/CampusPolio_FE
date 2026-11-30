@@ -3,7 +3,7 @@ import { getRouter } from "@storybook/nextjs-vite/navigation.mock"
 import { http, HttpResponse } from "msw"
 import { expect, userEvent, waitFor, within } from "storybook/test"
 
-import { apiRequest } from "@/shared/api"
+import { apiRequest, notifyAuthSessionAuthenticated } from "@/shared/api"
 import { authApiPaths, authErrorCodes } from "@/shared/config"
 
 import { MypageAuthGate } from "./mypage-auth-gate"
@@ -14,9 +14,11 @@ type GateStoryScenario =
   | "refresh-server-error-then-recovered"
   | "in-page-session-expired"
   | "explicit-logout"
+  | "cross-tab-account-switch"
 
 const gateRequests: { method: string; pathname: string }[] = []
 const gateState = {
+  activeUserId: 1,
   refreshAttempts: 0,
   refreshed: false,
   userAttempts: 0,
@@ -25,12 +27,14 @@ const gateState = {
 /** 스토리 재실행 시 요청 기록과 시나리오 카운터를 모두 초기화한다. */
 function resetGateRequests() {
   gateRequests.length = 0
+  gateState.activeUserId = 1
   gateState.userAttempts = 0
   gateState.refreshAttempts = 0
   gateState.refreshed = false
 
   return () => {
     gateRequests.length = 0
+    gateState.activeUserId = 1
     gateState.userAttempts = 0
     gateState.refreshAttempts = 0
     gateState.refreshed = false
@@ -72,8 +76,8 @@ function createGateHandlers(scenario: GateStoryScenario) {
 
       return HttpResponse.json({
         data: {
-          email: "student@syu.ac.kr",
-          id: 1,
+          email: `student${gateState.activeUserId}@syu.ac.kr`,
+          id: gateState.activeUserId,
           universityVerified: true,
         },
         success: true,
@@ -113,8 +117,8 @@ function createGateHandlers(scenario: GateStoryScenario) {
       gateState.refreshed = true
       return HttpResponse.json({
         data: {
-          email: "student@syu.ac.kr",
-          id: 1,
+          email: `student${gateState.activeUserId}@syu.ac.kr`,
+          id: gateState.activeUserId,
           universityVerified: true,
         },
         success: true,
@@ -163,7 +167,7 @@ const meta = {
       story: { inline: false, height: "320px" },
       description: {
         component:
-          "마이페이지 진입 시 브라우저 인증 상태를 확인하는 클라이언트 가드입니다. 만료된 Access Token은 자동 재발급 후 통과시키며, 진입 후 세션 만료 시에는 작성 중인 폼 입력을 보존한 채 상단 배너로 재로그인을 안내합니다.",
+          "마이페이지 진입 시 브라우저 인증 상태를 확인하는 클라이언트 가드입니다. 만료된 Access Token이 갱신되면 SSR 데이터를 새로고침하고, 진입 후 세션 만료 시 입력값을 보존하며, 타 계정 전환 시 이전 폼 상태를 즉시 초기화합니다.",
       },
     },
   },
@@ -174,13 +178,14 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const AllowedAfterTokenRefresh: Story = {
-  /** 만료된 Access Token이 Refresh 후 재시도에 성공하면 리다이렉트 없이 본문을 표시한다. */
+  /** 만료된 Access Token이 Refresh 후 재시도에 성공하면 router.refresh()로 SSR 데이터를 갱신하며 본문을 표시한다. */
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
       await canvas.findByRole("heading", { name: "마이페이지 보호 영역" })
     ).toBeVisible()
     expect(getRouter().replace).not.toHaveBeenCalled()
+    expect(getRouter().refresh).toHaveBeenCalledTimes(1)
     expect(gateRequests).toEqual([
       { method: "GET", pathname: "/api/users/me" },
       { method: "POST", pathname: "/api/auth/refresh" },
@@ -223,6 +228,7 @@ export const TemporaryServerErrorRecovery: Story = {
       await canvas.findByRole("heading", { name: "마이페이지 보호 영역" })
     ).toBeVisible()
     expect(getRouter().replace).not.toHaveBeenCalled()
+    expect(getRouter().refresh).toHaveBeenCalledTimes(1)
     expect(gateRequests).toEqual([
       { method: "GET", pathname: "/api/users/me" },
       { method: "POST", pathname: "/api/auth/refresh" },
@@ -278,6 +284,54 @@ export const InPageSessionExpiredPreservesDraftAndShowsBanner: Story = {
       "보존해야 하는 입력값"
     )
     expect(getRouter().replace).not.toHaveBeenCalled()
+  },
+}
+
+export const CrossTabAccountSwitchResetsStaleForm: Story = {
+  parameters: {
+    msw: { handlers: createGateHandlers("cross-tab-account-switch") },
+  },
+  render: () => (
+    <MypageAuthGate>
+      <main className="space-y-4 p-8">
+        <h1 className="text-xl font-bold text-gray-01">마이페이지 보호 영역</h1>
+        <label className="block text-sm font-semibold text-gray-01">
+          계정별 닉네임 입력
+          <input
+            defaultValue="초기값"
+            className="mt-1 block rounded border border-slate-300 px-3 py-2 text-sm text-gray-01"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => {
+            gateState.activeUserId = 2
+            notifyAuthSessionAuthenticated({ actorId: 2, broadcast: false })
+          }}
+        >
+          다른 계정 로그인 반영
+        </button>
+      </main>
+    </MypageAuthGate>
+  ),
+  /** 다른 탭에서 계정이 A(1)에서 B(2)로 전환되면 A가 수정하던 비제어/로컬 입력 상태를 폐기하고 새로 마운트한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      await canvas.findByRole("heading", { name: "마이페이지 보호 영역" })
+    ).toBeVisible()
+    const inputBeforeSwitch = canvas.getByLabelText("계정별 닉네임 입력")
+    await userEvent.clear(inputBeforeSwitch)
+    await userEvent.type(inputBeforeSwitch, "계정A수정중")
+    expect(inputBeforeSwitch).toHaveValue("계정A수정중")
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "다른 계정 로그인 반영" })
+    )
+    await waitFor(() => {
+      expect(canvas.getByLabelText("계정별 닉네임 입력")).toHaveValue("초기값")
+    })
+    expect(getRouter().refresh).toHaveBeenCalled()
   },
 }
 

@@ -56,12 +56,12 @@ import {
   type ProjectWritePayload,
 } from "@/entities/project";
 import { getCurrentUser, type User } from "@/entities/user";
-import { ApiError } from "@/shared/api";
+import { ApiError, seedBrowserAuthActor } from "@/shared/api";
 import {
   appRoutes,
   getProjectDetailPath,
   getProjectEditPath,
-  isUnauthorizedAuthErrorCode,
+  isUnauthorizedStatusOrCode,
   queryParams,
 } from "@/shared/config";
 import { cn } from "@/shared/lib/utils";
@@ -311,6 +311,7 @@ export function ProjectEditorForm({
   projectId,
 }: ProjectEditorFormProps) {
   const router = useRouter();
+  seedBrowserAuthActor(initialUser?.id);
   const richEditorRef = useRef<RichMarkdownEditorHandle | null>(null);
   const assetInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -1960,9 +1961,10 @@ export function ProjectEditorForm({
                 ) : null}
 
                 {filesLoadState === "error" ? (() => {
-                  const isFilesUnauthorized =
-                    filesError?.status === 401 ||
-                    isUnauthorizedAuthErrorCode(filesError?.code);
+                  const isFilesUnauthorized = isUnauthorizedStatusOrCode(
+                    filesError?.status,
+                    filesError?.code,
+                  );
                   const isFilesForbidden =
                     filesError?.status === 403 ||
                     filesError?.code === "PROJECT_FORBIDDEN";

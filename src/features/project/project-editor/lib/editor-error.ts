@@ -3,7 +3,7 @@ import {
   type ProjectWriteField,
 } from "@/entities/project"
 import { ApiError } from "@/shared/api"
-import { isUnauthorizedAuthErrorCode } from "@/shared/config"
+import { isUnauthorizedStatusOrCode } from "@/shared/config"
 
 import type { ProjectEditorDialogError } from "../ui/project-editor-error-dialog"
 
@@ -27,7 +27,7 @@ export function mapProjectEditorError(
   if (error instanceof ApiError) {
     const code = error.code ?? error.response?.code
 
-    if (error.status === 401 || isUnauthorizedAuthErrorCode(code)) {
+    if (isUnauthorizedStatusOrCode(error.status, code)) {
       return {
         dialog: {
           action: "login",

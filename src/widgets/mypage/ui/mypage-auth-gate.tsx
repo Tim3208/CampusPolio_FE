@@ -2,10 +2,21 @@
 
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 
 import { getCurrentUser } from "@/entities/user"
-import { ApiError, subscribeAuthSession } from "@/shared/api"
+import {
+  ApiError,
+  getBrowserRefreshSequence,
+  subscribeAuthSession,
+} from "@/shared/api"
 import { appRoutes, getSafeNextPath, queryParams } from "@/shared/config"
 import { Button } from "@/shared/ui/button"
 
@@ -17,7 +28,8 @@ type GateState = "checking" | "allowed" | "temporary-error"
 
 /**
  * 마이페이지 접근 전 브라우저 인증 상태를 확인하고 401과 일시 장애를 분리한다.
- * 이미 진입한 뒤 세션이 만료(`session-expired`)되면 작성 중인 폼 입력을 잃지 않도록 본문을 유지한 채 상단 재로그인 안내 배너를 표시한다.
+ * 초기 조회 중 토큰 재발급으로 복구된 경우 `router.refresh()`로 SSR 조회 실패 상태를 갱신하며,
+ * 진입 후 다른 계정으로 로그인되면 이전 계정의 폼 입력을 즉시 폐기하고 새 계정 기준으로 재마운트한다.
  * @param children 인증 성공 후 보여줄 마이페이지 화면
  * @returns 인증 확인 중 UI, 일시 오류 재시도 UI, 또는 마이페이지 화면
  */
@@ -26,8 +38,10 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
   const router = useRouter()
   const verifyRequestId = useRef(0)
   const gateStateRef = useRef<GateState>("checking")
+  const verifiedUserIdRef = useRef<number | null>(null)
   const [gateState, setGateState] = useState<GateState>("checking")
   const [isSessionExpired, setIsSessionExpired] = useState(false)
+  const [sessionInstanceKey, setSessionInstanceKey] = useState(0)
   const [retryCount, setRetryCount] = useState(0)
 
   /** 상태와 동기화된 ref를 함께 갱신해 비동기 구독 콜백이 최신 가드 상태를 읽게 한다. */
@@ -51,15 +65,32 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
 
     /**
      * 현재 로그인 상태를 확인하고 401 인증 만료·비로그인일 때만 로그인 화면으로 이동한다.
-     * 네트워크 오류나 서버 5xx는 로그인 만료로 단정하지 않고 재시도 화면을 표시한다.
+     * 브라우저 토큰 재발급이 일어난 경우 서버 컴포넌트 데이터도 새 쿠키로 다시 불러온다.
      */
     async function verifyUser() {
-      try {
-        await getCurrentUser({ cache: "no-store" })
+      const refreshSeqBefore = getBrowserRefreshSequence()
 
-        if (verifyRequestId.current === requestId) {
-          setIsSessionExpired(false)
-          updateGateState("allowed")
+      try {
+        const user = await getCurrentUser({ cache: "no-store" })
+
+        if (verifyRequestId.current !== requestId) {
+          return
+        }
+
+        const didRefreshToken = getBrowserRefreshSequence() > refreshSeqBefore
+        const didSwitchUser =
+          verifiedUserIdRef.current !== null &&
+          verifiedUserIdRef.current !== user.id
+
+        verifiedUserIdRef.current = user.id
+        setIsSessionExpired(false)
+        if (didSwitchUser) {
+          setSessionInstanceKey((key) => key + 1)
+        }
+        updateGateState("allowed")
+
+        if (didRefreshToken || didSwitchUser) {
+          router.refresh()
         }
       } catch (error) {
         if (verifyRequestId.current !== requestId) {
@@ -67,6 +98,7 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         }
 
         if (error instanceof ApiError && error.status === 401) {
+          verifiedUserIdRef.current = null
           setIsSessionExpired(false)
           updateGateState("checking")
           router.replace(getLoginRedirectHref())
@@ -93,10 +125,26 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
       if (event.type === "authenticated") {
         setIsSessionExpired(false)
 
-        if (gateStateRef.current !== "allowed") {
+        if (gateStateRef.current === "allowed") {
+          const isSameVerifiedUser =
+            verifiedUserIdRef.current !== null &&
+            event.actorId === verifiedUserIdRef.current
+
+          if (isSameVerifiedUser) {
+            return
+          }
+
+          // 다른 계정으로 전환되었거나 사용자 ID를 확인할 수 없는 경우 이전 계정 폼 상태를 즉시 폐기하고 재조회한다.
+          verifiedUserIdRef.current = null
+          setSessionInstanceKey((key) => key + 1)
           updateGateState("checking")
+          router.refresh()
           setRetryCount((count) => count + 1)
+          return
         }
+
+        updateGateState("checking")
+        setRetryCount((count) => count + 1)
         return
       }
 
@@ -104,6 +152,7 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         event.reason === "logged-out" ||
         gateStateRef.current !== "allowed"
       ) {
+        verifiedUserIdRef.current = null
         setIsSessionExpired(false)
         updateGateState("checking")
         router.replace(getLoginRedirectHref())
@@ -183,7 +232,7 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
           </div>
         </section>
       ) : null}
-      {children}
+      <Fragment key={sessionInstanceKey}>{children}</Fragment>
     </>
   )
 }

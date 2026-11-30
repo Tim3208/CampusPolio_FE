@@ -6,7 +6,12 @@ export {
   type AuthSessionEvent,
   type AuthSessionListener,
 } from "./auth-session"
-export { apiRequest, type ApiRequestInit } from "./client"
+export {
+  apiRequest,
+  getBrowserRefreshSequence,
+  seedBrowserAuthActor,
+  type ApiRequestInit,
+} from "./client"
 export {
   extractAccessTokenCookiePair,
   getServerAccessTokenHeaders,
