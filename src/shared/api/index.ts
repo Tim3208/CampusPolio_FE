@@ -9,6 +9,7 @@ export {
 export {
   apiRequest,
   getBrowserRefreshSequence,
+  runWithVerifiedBrowserSessionActor,
   seedBrowserAuthActor,
   verifyActiveBrowserSessionActor,
   type ApiRequestInit,

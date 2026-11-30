@@ -122,6 +122,7 @@ registerModuleHooks({
 const {
   ApiError,
   apiRequest,
+  runWithVerifiedBrowserSessionActor,
   subscribeAuthSession,
   verifyActiveBrowserSessionActor,
 } = await import("../../src/shared/api/index.ts")
@@ -1572,6 +1573,129 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           error.status === 401 &&
           error.code === authErrorCodes.authRequired
       )
+
+      // runWithVerifiedBrowserSessionActor는 /api/users/me 확인부터 후속 쓰기 완료까지 공유 잠금을 유지하여 도중 로그인(배타 잠금)이 끼어들지 못하게 직렬화한다.
+      const lockOrder: string[] = []
+      let releaseDraftCreate!: () => void
+
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        const method = (init?.method ?? "GET").toUpperCase()
+        lockOrder.push(`start:${method} ${url}`)
+
+        if (url === "/api/users/me" && method === "GET") {
+          lockOrder.push("end:GET /api/users/me")
+          return jsonResponse(200, {
+            data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
+            success: true,
+          })
+        }
+
+        if (url === "/api/projects" && method === "POST") {
+          await new Promise<void>((resolve) => {
+            releaseDraftCreate = resolve
+          })
+          lockOrder.push("end:POST /api/projects")
+          return jsonResponse(200, {
+            data: { projectId: 777 },
+            success: true,
+          })
+        }
+
+        if (url === authApiPaths.login && method === "POST") {
+          lockOrder.push("end:POST /api/auth/login")
+          return jsonResponse(200, {
+            data: { email: "userC@syu.ac.kr", id: 3, universityVerified: true },
+            success: true,
+          })
+        }
+
+        return jsonResponse(200, { data: { ok: true }, success: true })
+      }
+
+      const verifiedWriteTask = runWithVerifiedBrowserSessionActor(
+        2,
+        async () => {
+          return apiRequest<{ projectId: number }>("/api/projects", {
+            body: { description: "", title: "계정B초안" },
+            method: "POST",
+          })
+        }
+      )
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.deepEqual(lockOrder, [
+        "start:GET /api/users/me",
+        "end:GET /api/users/me",
+        "start:POST /api/projects",
+      ])
+
+      // 다른 컨텍스트의 로그인이 동시에 시작되어도 공유 잠금이 끝날 때까지 POST /api/auth/login fetch 자체는 실행되지 않는다.
+      const concurrentLoginTask = apiRequest(authApiPaths.login, {
+        body: { idToken: "user-c-token" },
+        method: "POST",
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.equal(
+        lockOrder.includes("start:POST /api/auth/login"),
+        false,
+        "공유 잠금으로 보호되는 쓰기가 완료되기 전에는 배타 잠금 로그인 fetch가 실행되지 않아야 합니다."
+      )
+
+      releaseDraftCreate()
+      const [writeOut, loginOut] = await Promise.all([
+        verifiedWriteTask,
+        concurrentLoginTask,
+      ])
+      assert.equal(writeOut.data?.projectId, 777)
+      assert.equal(loginOut.success, true)
+      assert.deepEqual(lockOrder, [
+        "start:GET /api/users/me",
+        "end:GET /api/users/me",
+        "start:POST /api/projects",
+        "end:POST /api/projects",
+        "start:POST /api/auth/login",
+        "end:POST /api/auth/login",
+      ])
+
+      // Web Locks 미지원 환경에서는 비-읽기 요청의 자동 Refresh·잠금 없는 쓰기 재전송을 허용하지 않고 원 401 오류로 중단한다.
+      const originalLocksDescriptor = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(navigator),
+        "locks"
+      ) ?? Object.getOwnPropertyDescriptor(navigator, "locks")
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: undefined,
+      })
+      try {
+        const noLocksCalls: string[] = []
+        globalThis.fetch = async (input, init) => {
+          const url = String(input)
+          const method = (init?.method ?? "GET").toUpperCase()
+          noLocksCalls.push(`${method} ${url}`)
+          return jsonResponse(401, {
+            code: authErrorCodes.accessTokenExpired,
+            message: "만료됨",
+            success: false,
+          })
+        }
+
+        await assert.rejects(
+          () =>
+            apiRequest("/api/profile?no-web-locks=1", {
+              body: { nickname: "잠금미지원" },
+              method: "PATCH",
+            }),
+          (error: unknown) => error instanceof ApiError && error.status === 401
+        )
+        assert.deepEqual(noLocksCalls, ["PATCH /api/profile?no-web-locks=1"])
+      } finally {
+        if (originalLocksDescriptor) {
+          Object.defineProperty(navigator, "locks", originalLocksDescriptor)
+        } else {
+          Reflect.deleteProperty(navigator, "locks")
+        }
+      }
     })
   })
 })

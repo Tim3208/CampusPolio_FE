@@ -229,4 +229,12 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - 로그인·로그아웃 요청 시작 시 진행 중 Refresh 차단을 위해 세대를 먼저 전환하므로, 만약 로그아웃 API 자체가 `5xx`로 실패한 직후에는 다음 `/api/users/me` 조회가 성공하기 전까지 기존 화면의 만료된 쓰기 요청이 자동 재발급 대신 `401` 안내를 표시함.
      - 프론트엔드는 계정 혼선 방지를 위해 `POST /api/auth/refresh` 성공 응답에 `success: true`와 양의 안전 정수 `data.id`가 포함될 것을 요구하므로, 백엔드 OpenAPI 스키마(`api.md`의 `ApiResponseLoginResponse` / `LoginResponse`)에서도 해당 필수성과 범위를 계속 유지해야 함.
      - 개발·테스트 전용 픽스처 쿠키 `accessToken=mock-expired`는 반복 시뮬레이션을 위해 항상 사용자 `1`의 만료 토큰으로 해석되도록 고정되어 있음(실제 동적 세션 토큰 `mock-sess-*`는 로그아웃·회전 시 폐기 목록이 정상 적용됨).
-6. **6차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+6. **6차 독립 재검수 (`head 0d60bb5`, 판정: `BLOCK` → 반영 완료):**
+   - **P0 (`BLOCK` 항목 반영 완료):**
+     - `src/app/mypage/layout.tsx`의 초기 상태를 `authenticated`·`unauthenticated`·`unverified` 3단계(`initialSsrAuthState`)로 분리하고, `MypageAuthGate`는 SSR 소유자가 미확정(`unauthenticated`/`unverified`)일 때 `router.refresh()`로 서버 소유자가 확정되기 전까지 기존 `children`을 절대 열지 않도록 변경함. 또한 `logged-out` 이벤트에서도 현재 `children`의 소유자 기준 ID(`expectedOwnerIdRef`)를 영구 보존함.
+     - `ProjectEditorForm`의 소유자 검증과 쓰기 요청(`createProjectDraft`, `updateProject`, `publishProject`, 파일 업로드·삭제) 전체를 `runWithVerifiedBrowserSessionActor`의 단일 참조 횟수 기반 공유 잠금(`shared` Web Lock)으로 묶어 `/api/users/me` 응답과 첫 쓰기 전송 사이에 타 탭 로그인이 끼어드는 TOCTOU 구간을 제거함.
+     - Web Locks API(`navigator.locks`) 미지원 환경에서는 잠금 없는 쓰기 자동 재시도를 허용하지 않도록 차단하고(읽기 전용 `GET`/`HEAD`만 허용), 지원 환경에서는 공유·배타 잠금 직렬화를 강제함.
+   - **비차단 참고·후속 기록 항목 (`WARN`, 사용자 지침에 따라 코드 변경 없이 기록 유지):**
+     - 두 탭이 서로의 `refresh-start` 브로드캐스트가 도달하기 전 동시에 만료 응답을 처리해 둘 다 Refresh를 보냈고 패배한 요청의 `401`이 상대 탭의 `refresh-start` 수신보다 먼저 도착하는 극단적 순서에서는 세션 만료가 전파될 수 있음.
+     - `POST /api/auth/refresh` 응답의 `success: true` 및 양의 안전 정수 `data.id` 필드는 계정 대조를 위해 필수 검증하므로 백엔드 응답 계약(`ApiResponseLoginResponse`)에서 동일하게 유지되어야 함.
+7. **7차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

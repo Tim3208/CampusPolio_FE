@@ -292,7 +292,7 @@ export const InPageSessionExpiredPreservesDraftAndShowsBanner: Story = {
 
 export const InitialSsrUserMismatchBlocksStaleChildren: Story = {
   args: {
-    initialUserId: 2,
+    initialSsrAuthState: { status: "authenticated", userId: 2 },
   },
   parameters: {
     msw: { handlers: createGateHandlers("cross-tab-account-switch") },
@@ -303,6 +303,28 @@ export const InitialSsrUserMismatchBlocksStaleChildren: Story = {
     await expect(await canvas.findByRole("alert")).toHaveTextContent(
       "로그인 계정이 변경되었습니다"
     )
+    expect(
+      canvas.queryByRole("heading", { name: "마이페이지 보호 영역" })
+    ).not.toBeInTheDocument()
+  },
+}
+
+export const UnverifiedSsrHoldsChildrenUntilServerRefresh: Story = {
+  args: {
+    initialSsrAuthState: { status: "unverified" },
+  },
+  parameters: {
+    msw: { handlers: createGateHandlers("cross-tab-account-switch") },
+  },
+  /** SSR 소유자 조회가 실패한 상태(unverified)에서는 브라우저 인증이 성공하더라도 router.refresh()가 새 SSR 본문을 내려주기 전까지 기존 본문을 노출하지 않는다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await waitFor(() => {
+      expect(getRouter().refresh).toHaveBeenCalledTimes(1)
+    })
+    expect(
+      canvas.getByText("로그인 상태를 확인하고 있습니다.")
+    ).toBeVisible()
     expect(
       canvas.queryByRole("heading", { name: "마이페이지 보호 영역" })
     ).not.toBeInTheDocument()

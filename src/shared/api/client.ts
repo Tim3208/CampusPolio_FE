@@ -56,6 +56,9 @@ let browserAuthEpoch = 0
 let completedBrowserRefreshSeq = 0
 let knownBrowserActorId: number | null = null
 let lastBrowserWindowRef: unknown = null
+let activeSharedLockLeaseCount = 0
+let tabSharedLockReadyPromise: Promise<void> | null = null
+let releaseTabSharedLock: (() => void) | null = null
 
 /**
  * 특정 송신 탭(`tabId`)의 Refresh 대기 추적기를 지정한 결과로 종료하고 타이머를 정리한다.
@@ -159,26 +162,97 @@ function flushPendingCrossTabMessages(): Promise<void> {
 }
 
 /**
- * 브라우저가 Web Locks API(`navigator.locks`)를 지원하면 교차 탭 배타/공유 잠금 안에서 콜백을 실행한다.
- * 로그인·로그아웃은 `exclusive`, 재시도 전송은 `shared` 잠금을 사용해 재시도 직전 타 탭의 쿠키 교체와 겹치지 않게 한다.
- * @param mode 잠금 모드 (`exclusive` | `shared`)
- * @param callback 잠금 내부에서 실행할 비동기 작업
- * @returns 작업 반환값
+ * 현재 런타임이 교차 탭 쿠키 경합을 제어할 수 있는 Web Locks API(`navigator.locks.request`)를 지원하는지 확인한다.
+ * @returns Web Locks 지원 여부
  */
-async function withCrossTabAuthLock<T>(
-  mode: "exclusive" | "shared",
-  callback: () => Promise<T>
-): Promise<T> {
-  if (typeof navigator !== "undefined" && "locks" in navigator) {
-    const locks = (navigator as unknown as { locks?: BrowserLockManagerLike })
-      .locks
-
-    if (locks && typeof locks.request === "function") {
-      return locks.request(CROSS_TAB_AUTH_LOCK_NAME, { mode }, callback)
-    }
+function hasCrossTabAuthLockSupport(): boolean {
+  if (typeof navigator === "undefined" || !("locks" in navigator)) {
+    return false
   }
 
-  return callback()
+  const locks = (navigator as unknown as { locks?: BrowserLockManagerLike })
+    .locks
+  return Boolean(locks && typeof locks.request === "function")
+}
+
+/**
+ * 로그인·로그아웃·회원탈퇴처럼 쿠키 주체를 변경하는 수명주기 작업을 배타 잠금(`exclusive`) 안에서 실행한다.
+ * Web Locks 미지원 구형 환경에서도 명시적 로그인·로그아웃 자체는 동작하되, 쓰기 자동 재시도는 원천 비활성화된다.
+ * @param callback 배타 잠금 내부에서 실행할 수명주기 작업
+ * @returns 작업 결과
+ */
+async function withCrossTabExclusiveAuthLock<T>(
+  callback: () => Promise<T>
+): Promise<T> {
+  if (!hasCrossTabAuthLockSupport()) {
+    return callback()
+  }
+
+  const locks = (navigator as unknown as { locks: BrowserLockManagerLike }).locks
+  return locks.request(CROSS_TAB_AUTH_LOCK_NAME, { mode: "exclusive" }, callback)
+}
+
+/**
+ * 현재 탭 단위 참조 횟수(`activeSharedLockLeaseCount`)로 단일 Web Locks 공유 잠금(`shared`)을 유지하며 콜백을 실행한다.
+ * 중첩 호출 시에도 `navigator.locks.request`를 중복 요청하지 않아 배타 잠금 대기열과의 FIFO 교착을 방지하고,
+ * Web Locks 미지원 환경에서는 잠금 없는 쓰기 전송을 허용하지 않고 `401`로 차단한다.
+ * @param callback 공유 잠금 내부에서 실행할 검증·쓰기 작업
+ * @returns 작업 결과
+ */
+async function withCrossTabSharedAuthLock<T>(
+  callback: () => Promise<T>
+): Promise<T> {
+  if (!hasCrossTabAuthLockSupport()) {
+    throw new ApiError(
+      "세션 동기화 잠금을 사용할 수 없는 환경이어서 요청을 중단했습니다. 다시 시도해 주세요.",
+      401,
+      undefined,
+      authErrorCodes.authRequired
+    )
+  }
+
+  activeSharedLockLeaseCount += 1
+
+  if (activeSharedLockLeaseCount === 1) {
+    let markAcquired!: () => void
+    let markFailed!: (error: unknown) => void
+    tabSharedLockReadyPromise = new Promise<void>((resolve, reject) => {
+      markAcquired = resolve
+      markFailed = reject
+    })
+
+    const locks = (navigator as unknown as { locks: BrowserLockManagerLike })
+      .locks
+    void locks
+      .request(CROSS_TAB_AUTH_LOCK_NAME, { mode: "shared" }, () => {
+        markAcquired()
+        return new Promise<void>((resolveRelease) => {
+          if (activeSharedLockLeaseCount === 0) {
+            resolveRelease()
+            return
+          }
+          releaseTabSharedLock = resolveRelease
+        })
+      })
+      .catch((lockError) => {
+        markFailed(lockError)
+      })
+  }
+
+  const readyPromise = tabSharedLockReadyPromise
+
+  try {
+    await readyPromise
+    return await callback()
+  } finally {
+    activeSharedLockLeaseCount = Math.max(0, activeSharedLockLeaseCount - 1)
+    if (activeSharedLockLeaseCount === 0) {
+      const release = releaseTabSharedLock
+      releaseTabSharedLock = null
+      tabSharedLockReadyPromise = null
+      release?.()
+    }
+  }
 }
 
 /**
@@ -204,6 +278,11 @@ function isBrowserRuntime(): boolean {
     browserAuthEpoch += 1
     completedBrowserRefreshSeq = 0
     knownBrowserActorId = null
+    activeSharedLockLeaseCount = 0
+    tabSharedLockReadyPromise = null
+    const staleRelease = releaseTabSharedLock
+    releaseTabSharedLock = null
+    staleRelease?.()
 
     registerCrossTabAuthSyncHandler({
       onCrossTabMessage(message) {
@@ -319,20 +398,24 @@ export function seedBrowserAuthActor(userId: number | null | undefined): void {
 }
 
 /**
- * 화면을 처음 렌더링할 때 확인된 소유 사용자 ID(`expectedActorId`)와 현재 브라우저 쿠키 세션의 실제 사용자 ID가 일치하는지 검증한다.
- * 다른 탭에서 계정이 전환된 경우(`BroadcastChannel` 미지원 환경 포함) 쓰기 요청 전송 전에 `401 AUTH_REQUIRED` 예외로 차단한다.
- * @param expectedActorId 현재 편집 화면을 소유한 양수 사용자 ID
+ * 화면 초기 렌더링 시 확인된 소유 사용자 ID(`expectedActorId`)와 현재 브라우저 쿠키 주체가 일치하는지 검증하고,
+ * 동일한 교차 탭 공유 잠금(`shared` Web Lock)을 유지한 채 후속 쓰기 작업(`action`)까지 원자적으로 실행한다.
+ * 이를 통해 `/api/users/me` 확인과 첫 쓰기 전송 사이에 다른 탭의 로그인이 끼어드는 경합을 원천 차단한다.
+ * @param expectedActorId 편집 화면을 소유한 양수 사용자 ID (`undefined`/`null`이면 잠금 검증 없이 실행)
+ * @param action 소유자 일치 확인 직후 같은 공유 잠금 안에서 실행할 쓰기 작업
+ * @returns 작업 반환값
  */
-export async function verifyActiveBrowserSessionActor(
-  expectedActorId: number
-): Promise<void> {
+export async function runWithVerifiedBrowserSessionActor<T>(
+  expectedActorId: number | null | undefined,
+  action: () => Promise<T>
+): Promise<T> {
   if (
     !isBrowserRuntime() ||
     typeof expectedActorId !== "number" ||
     !Number.isSafeInteger(expectedActorId) ||
     expectedActorId <= 0
   ) {
-    return
+    return action()
   }
 
   if (knownBrowserActorId !== null && knownBrowserActorId !== expectedActorId) {
@@ -344,31 +427,59 @@ export async function verifyActiveBrowserSessionActor(
     )
   }
 
-  const meResponse = await apiRequest<unknown>("/api/users/me", {
-    cache: "no-store",
-    method: "GET",
-  })
-  const liveActorId = extractActorIdFromData(meResponse.data)
+  return withCrossTabSharedAuthLock(async () => {
+    await flushPendingCrossTabMessages()
 
-  if (liveActorId !== expectedActorId) {
-    if (liveActorId !== null && knownBrowserActorId !== liveActorId) {
-      advanceBrowserAuthEpochAndAbortRefresh({
-        broadcast: false,
-        nextActorId: liveActorId,
-      })
-      notifyAuthSessionAuthenticated({
-        actorId: liveActorId,
-        broadcast: false,
-      })
+    if (
+      knownBrowserActorId !== null &&
+      knownBrowserActorId !== expectedActorId
+    ) {
+      throw new ApiError(
+        "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+        401,
+        undefined,
+        authErrorCodes.authRequired
+      )
     }
 
-    throw new ApiError(
-      "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
-      401,
-      undefined,
-      authErrorCodes.authRequired
-    )
-  }
+    const meResponse = await apiRequest<unknown>("/api/users/me", {
+      cache: "no-store",
+      method: "GET",
+    })
+    const liveActorId = extractActorIdFromData(meResponse.data)
+
+    if (liveActorId !== expectedActorId) {
+      if (liveActorId !== null && knownBrowserActorId !== liveActorId) {
+        advanceBrowserAuthEpochAndAbortRefresh({
+          broadcast: false,
+          nextActorId: liveActorId,
+        })
+        notifyAuthSessionAuthenticated({
+          actorId: liveActorId,
+          broadcast: false,
+        })
+      }
+
+      throw new ApiError(
+        "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+        401,
+        undefined,
+        authErrorCodes.authRequired
+      )
+    }
+
+    return action()
+  })
+}
+
+/**
+ * 화면을 처음 렌더링할 때 확인된 소유 사용자 ID(`expectedActorId`)와 현재 브라우저 쿠키 세션의 실제 사용자 ID가 일치하는지 검증한다.
+ * @param expectedActorId 현재 편집 화면을 소유한 양수 사용자 ID
+ */
+export async function verifyActiveBrowserSessionActor(
+  expectedActorId: number
+): Promise<void> {
+  await runWithVerifiedBrowserSessionActor(expectedActorId, async () => {})
 }
 
 /**
@@ -1056,8 +1167,10 @@ function shouldAttemptBrowserTokenRefresh(
     return false
   }
 
-  if (!isSafeReadOnlyMethod(init.method) && actorIdAtStart === null) {
-    return false
+  if (!isSafeReadOnlyMethod(init.method)) {
+    if (actorIdAtStart === null || !hasCrossTabAuthLockSupport()) {
+      return false
+    }
   }
 
   if (
@@ -1237,9 +1350,12 @@ export async function apiRequest<TData>(
   const actorIdAtStart = browserRuntime ? knownBrowserActorId : null
 
   if (lifecycleAction) {
-    // 다른 탭의 재시도 전송과 쿠키 변경이 겹치지 않도록 배타 잠금 안에서 인증 수명주기 변경을 실행한다.
-    return withCrossTabAuthLock("exclusive", async () => {
-      advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
+    // 진행 중 Refresh를 먼저 취소하고, 다른 탭·현재 탭의 공유 잠금이 해제된 뒤 배타 잠금 안에서 쿠키를 교체한다.
+    advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
+    return withCrossTabExclusiveAuthLock(async () => {
+      if (activeBrowserRefreshPromise || activeBrowserRefreshAbortController) {
+        advanceBrowserAuthEpochAndAbortRefresh({ broadcast: false })
+      }
       const lifecycleEpoch = browserAuthEpoch
       const response = await executeSingleApiRequest<TData>(path, init)
 
@@ -1312,8 +1428,7 @@ export async function apiRequest<TData>(
       throw createAbortError(init.signal)
     }
 
-    // 교차 탭 공유 잠금 안에서 실제 쿠키 주체(`/api/users/me`)와 세대·사용자 ID를 검증해 BroadcastChannel 지연·미지원 환경에서도 타 계정 쿠키로의 쓰기 재전송을 차단한다.
-    const retriedResponse = await withCrossTabAuthLock("shared", async () => {
+    const executeVerifiedRetry = async (): Promise<ApiResponse<TData>> => {
       if (!isSafeReadOnlyMethod(init.method)) {
         await flushPendingCrossTabMessages()
       }
@@ -1398,7 +1513,12 @@ export async function apiRequest<TData>(
       }
 
       return executeSingleApiRequest<TData>(path, init)
-    })
+    }
+
+    // 비-읽기 재시도는 반드시 Web Locks 공유 잠금 안에서 `/api/users/me` 확인과 재전송을 원자적으로 수행한다(미지원 환경은 잠금 없이 재전송 금지).
+    const retriedResponse = isSafeReadOnlyMethod(init.method)
+      ? await executeVerifiedRetry()
+      : await withCrossTabSharedAuthLock(executeVerifiedRetry)
 
     if (browserAuthEpoch === requestEpochAtStart) {
       recordKnownActorFromUserQuery(

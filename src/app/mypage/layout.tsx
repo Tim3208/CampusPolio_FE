@@ -8,7 +8,11 @@ import {
   getServerAccessTokenHeaders,
 } from "@/shared/api"
 import { mockConfig } from "@/shared/config"
-import { MypageAuthGate, MypageShell } from "@/widgets/mypage"
+import {
+  MypageAuthGate,
+  MypageShell,
+  type MypageInitialSsrAuthState,
+} from "@/widgets/mypage"
 
 export const metadata: Metadata = {
   title: "마이페이지 | CampusPolio",
@@ -20,21 +24,26 @@ type LayoutProps = {
 }
 
 /**
- * 마이페이지 SSR 렌더링 시점의 쿠키 사용자 ID를 조회해 클라이언트 가드에 전달한다.
- * 비로그인·만료·일시 오류 시에는 `null`을 반환해 브라우저 가드가 후속 분기하도록 한다.
- * @returns SSR 시점에 확인된 양수 사용자 ID 또는 `null`
+ * 마이페이지 SSR 렌더링 시점의 인증 소유자 상태를 판별해 클라이언트 가드에 전달한다.
+ * 쿠키가 아예 없으면 `unauthenticated`, 쿠키가 있으나 만료·일시 오류로 소유자 확정 전이면 `unverified`로 분리해
+ * 서버 소유자가 확정되기 전에는 기존 SSR `children`이 열리지 않도록 보호한다.
+ * @returns SSR 초기 인증 상태
  */
-async function resolveInitialMypageUserId(): Promise<number | null> {
+async function resolveInitialMypageSsrAuthState(): Promise<MypageInitialSsrAuthState> {
   const requestHeaders = await headers()
   const rawCookie = requestHeaders.get("cookie")
 
+  if (!rawCookie) {
+    return { status: "unauthenticated" }
+  }
+
   if (!extractAccessTokenCookiePair(rawCookie)) {
-    return null
+    return { status: "unverified" }
   }
 
   const authHeaders = getServerAccessTokenHeaders(rawCookie)
   if (!mockConfig.useMockApi && !authHeaders) {
-    return null
+    return { status: "unverified" }
   }
 
   try {
@@ -42,9 +51,9 @@ async function resolveInitialMypageUserId(): Promise<number | null> {
       cache: "no-store",
       ...(authHeaders ? { headers: authHeaders } : {}),
     })
-    return user.id
+    return { status: "authenticated", userId: user.id }
   } catch {
-    return null
+    return { status: "unverified" }
   }
 }
 
@@ -54,10 +63,10 @@ async function resolveInitialMypageUserId(): Promise<number | null> {
  * @returns 마이페이지 레이아웃 UI
  */
 export default async function Layout({ children }: LayoutProps) {
-  const initialUserId = await resolveInitialMypageUserId()
+  const initialSsrAuthState = await resolveInitialMypageSsrAuthState()
 
   return (
-    <MypageAuthGate initialUserId={initialUserId}>
+    <MypageAuthGate initialSsrAuthState={initialSsrAuthState}>
       <MypageShell>{children}</MypageShell>
     </MypageAuthGate>
   )
