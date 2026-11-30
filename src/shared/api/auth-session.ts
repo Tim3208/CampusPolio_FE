@@ -76,12 +76,13 @@ function isBrowserRuntime(): boolean {
 }
 
 /**
- * OpenAPI `int64` 사용자 ID(JSON 정수형 숫자)인지 검사한다.
+ * JavaScript 안전 정수 범위 내의 양수 사용자 ID인지 검사한다.
+ * 안전 정수 범위 밖의 `int64` 값은 반올림 충돌로 서로 다른 계정이 같은 숫자로 비교될 수 있으므로 일치 증명용 ID로 인정하지 않는다.
  * @param value 검사할 값
- * @returns 유효한 정수 사용자 ID 여부
+ * @returns 유효한 양의 안전 정수 사용자 ID 여부
  */
 function isValidActorId(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value)
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
 }
 
 /**

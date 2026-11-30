@@ -1327,12 +1327,12 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       "GET /api/users/me",
     ])
 
-    // OpenAPI 스키마상 허용되는 필드 생략 Refresh 응답(204, { success: true }, { data: { id: 9007199254740992 } } 등)도 /api/users/me 보조 조회로 정상 복구·재시도한다.
+    // OpenAPI 스키마상 허용되는 필드 생략 Refresh 응답(204, { success: true }, { data: { id: 1 } } 등)도 /api/users/me 보조 조회로 정상 복구·재시도하며, 보조 /api/users/me가 401이어도 session-expired를 오발행하지 않는다.
     await withBrowserRuntime(async () => {
       for (const minimalRefreshRes of [
         () => new Response(null, { status: 204 }),
         () => jsonResponse(200, { success: true }),
-        () => jsonResponse(200, { data: { id: 9007199254740992 } }),
+        () => jsonResponse(200, { data: { id: 1 } }),
       ]) {
         const minimalCalls: string[] = []
         let refreshedMinimal = false
@@ -1346,8 +1346,8 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           if (url === "/api/users/me") {
             return jsonResponse(200, {
               data: {
-                email: "int64@syu.ac.kr",
-                id: 9007199254740992,
+                email: "student@syu.ac.kr",
+                id: 1,
                 universityVerified: true,
               },
               success: true,
@@ -1368,6 +1368,42 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
         )
         assert.equal(recoveredMinimal.data?.ok, true)
         assert.equal(minimalCalls.includes("POST /api/auth/refresh"), true)
+      }
+
+      // Refresh 자체는 204로 성공했으나 보조 GET /api/users/me가 401을 반환한 경우 session-expired를 오발행하지 않는다.
+      const fallbackMeEvents: string[] = []
+      const unsubFallbackMe = subscribeAuthSession((event) => {
+        fallbackMeEvents.push(
+          event.type === "cleared" ? `cleared:${event.reason}` : event.type
+        )
+      })
+      try {
+        globalThis.fetch = async (input) => {
+          const url = String(input)
+          if (url === authApiPaths.refresh) {
+            return new Response(null, { status: 204 })
+          }
+          if (url === "/api/users/me") {
+            return jsonResponse(401, {
+              code: authErrorCodes.authRequired,
+              message: "보조 조회 실패",
+              success: false,
+            })
+          }
+          return jsonResponse(401, {
+            code: authErrorCodes.accessTokenExpired,
+            message: "만료됨",
+            success: false,
+          })
+        }
+
+        await assert.rejects(
+          () => apiRequest("/api/projects/1"),
+          (error: unknown) => error instanceof ApiError && error.status === 401
+        )
+        assert.deepEqual(fallbackMeEvents, [])
+      } finally {
+        unsubFallbackMe()
       }
     })
 
@@ -2147,11 +2183,14 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
           await new Promise((resolve) => setTimeout(resolve, 20))
           assert.deepEqual(staleEvents, [])
 
-          // 구 세대에서 출발했던 /api/users/me도 계정 A가 아닌 새 세대(계정 B) 응답을 반환한다.
+          // 구 세대에서 출발했던 /api/users/me는 3번째 요청을 보내거나 타 계정 데이터를 섞어 반환하지 않고 409 예외로 안전하게 폐기된다.
           releaseOldMeQuery()
-          const resolvedMe = await inFlightOldMe
-          assert.equal(resolvedMe.data?.id, 2)
-          assert.equal(resolvedMe.data?.universityVerified, false)
+          await assert.rejects(
+            () => inFlightOldMe,
+            (error: unknown) =>
+              error instanceof ApiError && error.status === 409
+          )
+          assert.equal(meCallIndex, 1)
         } finally {
           stalePeerChannel.close()
           unsubStale()
