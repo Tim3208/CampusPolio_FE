@@ -138,7 +138,7 @@ test("일반 런타임 TypeError나 내부 기술 Error는 네트워크 오류�
   assert.doesNotMatch(resolvedRaw.message, /Unexpected token/i)
 })
 
-test("ApiError 401/403/500은 각각 권한·인증·일반 오류 안내로 변환하고 원시 영문 메시지를 노출하지 않는다", () => {
+test("ApiError 401/403/500은 각각 인증·권한·일반 오류 안내로 변환하고 원시 영문 메시지를 노출하지 않는다", () => {
   const unauthorized = new ApiError("Unauthorized raw message", 401)
   const forbidden = new ApiError("Forbidden raw message", 403)
   const serverError = new ApiError("Internal Server Error", 500)

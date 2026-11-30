@@ -157,3 +157,41 @@ export function resolveServerQueryError(
     message: options.fallbackMessage ?? DEFAULT_GENERAL_ERROR_MESSAGE,
   }
 }
+
+/**
+ * 서버 조회 실패의 최소 진단 정보만 서버 콘솔에 기록한다.
+ * 쿠키·헤더·본문·개인정보는 남기지 않는다.
+ * @param scope 실패한 서버 조회 위치 식별자
+ * @param error 원본 예외
+ * @param resolved 사용자용으로 분류된 오류 정보
+ */
+export function logServerQueryError(
+  scope: string,
+  error: unknown,
+  resolved: ServerQueryErrorInfo
+) {
+  const diagnostic: Record<string, string | number | undefined> = {
+    kind: resolved.kind,
+    name: error instanceof Error ? error.name : typeof error,
+    scope,
+  }
+
+  if (error instanceof ApiError) {
+    diagnostic.status = error.status
+    if (error.code) {
+      diagnostic.code = error.code
+    }
+  } else if (
+    error &&
+    typeof error === "object" &&
+    "cause" in error &&
+    error.cause &&
+    typeof error.cause === "object" &&
+    "code" in error.cause &&
+    typeof error.cause.code === "string"
+  ) {
+    diagnostic.code = error.cause.code
+  }
+
+  console.error("[server-query-error]", diagnostic)
+}

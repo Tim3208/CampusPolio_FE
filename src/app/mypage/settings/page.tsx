@@ -1,7 +1,11 @@
 import { headers } from "next/headers"
 
 import { getMyProfile, type Profile } from "@/entities/profile"
-import { ApiError, resolveServerQueryError } from "@/shared/api"
+import {
+  ApiError,
+  logServerQueryError,
+  resolveServerQueryError,
+} from "@/shared/api"
 import { MypageSettingsPage } from "@/widgets/mypage"
 
 type SettingsPageState = {
@@ -40,13 +44,14 @@ async function getSettingsPageState(): Promise<SettingsPageState> {
       }
     }
 
+    const resolvedError = resolveServerQueryError(error, {
+      fallbackMessage:
+        "일시적인 오류로 프로필 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
+    })
+    logServerQueryError("mypage-settings", error, resolvedError)
+
     return {
-      errorMessage: resolveServerQueryError(error, {
-        fallbackMessage:
-          "일시적인 오류로 프로필 정보를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
-        networkMessage: "네트워크 상태를 확인하고 잠시 후 다시 시도해 주세요.",
-        unauthorizedMessage: "로그인이 필요합니다.",
-      }).message,
+      errorMessage: resolvedError.message,
     }
   }
 }

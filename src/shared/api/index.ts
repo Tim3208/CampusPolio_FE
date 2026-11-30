@@ -13,6 +13,7 @@ export {
 } from "./mock-project-contract"
 export {
   isNetworkFetchError,
+  logServerQueryError,
   resolveServerQueryError,
   type ServerQueryErrorInfo,
   type ServerQueryErrorKind,
