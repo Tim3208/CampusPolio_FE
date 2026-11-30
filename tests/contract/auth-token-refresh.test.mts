@@ -1699,6 +1699,13 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
             }),
           (error: unknown) => error instanceof ApiError && error.status === 401
         )
+        await assert.rejects(
+          () => apiRequest("/api/users/me", { method: "DELETE" }),
+          (error: unknown) =>
+            error instanceof ApiError &&
+            error.status === 401 &&
+            error.code === authErrorCodes.authRequired
+        )
         assert.deepEqual(noLocksCalls, ["PATCH /api/profile?no-web-locks=1"])
       } finally {
         if (originalLocksDescriptor) {
@@ -1827,6 +1834,68 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
         } finally {
           unsubLifecycle()
         }
+      })
+
+      // 선행 탭이 Refresh 배타 잠금을 점유해 쿠키를 이미 갱신했고 BroadcastChannel 신호가 없더라도, 후행 탭은 잠금 해제 후 /api/users/me 확인으로 중복 POST /api/auth/refresh를 생략한다.
+      await withBrowserRuntime(async () => {
+        const contendedCalls: string[] = []
+        let cookieAlreadyRefreshedByPeer = false
+        let releasePeerRefreshLock!: () => void
+        let markPeerLockHeld!: () => void
+        const peerLockHeld = new Promise<void>((resolve) => {
+          markPeerLockHeld = resolve
+        })
+
+        const peerLockTask = navigator.locks.request(
+          "campuspolio:auth-refresh-lock",
+          { mode: "exclusive" },
+          () => {
+            markPeerLockHeld()
+            return new Promise<void>((resolve) => {
+              releasePeerRefreshLock = resolve
+            })
+          }
+        )
+        await peerLockHeld
+
+        globalThis.fetch = async (input, init) => {
+          const url = String(input)
+          const method = (init?.method ?? "GET").toUpperCase()
+          contendedCalls.push(`${method} ${url}`)
+
+          if (url === "/api/projects/contended" && !cookieAlreadyRefreshedByPeer) {
+            return jsonResponse(401, {
+              code: authErrorCodes.accessTokenExpired,
+              message: "만료됨",
+              success: false,
+            })
+          }
+
+          if (url === "/api/users/me" && method === "GET") {
+            return jsonResponse(200, {
+              data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+              success: true,
+            })
+          }
+
+          return jsonResponse(200, { data: { recovered: true }, success: true })
+        }
+
+        const pendingContendedReq = apiRequest<{ recovered: boolean }>(
+          "/api/projects/contended"
+        )
+        await new Promise((resolve) => setTimeout(resolve, 15))
+        cookieAlreadyRefreshedByPeer = true
+        releasePeerRefreshLock()
+        await peerLockTask
+
+        const contendedOut = await pendingContendedReq
+        assert.equal(contendedOut.data?.recovered, true)
+        assert.deepEqual(contendedCalls, [
+          "GET /api/projects/contended",
+          "GET /api/users/me",
+          "GET /api/projects/contended",
+        ])
       })
     })
   })

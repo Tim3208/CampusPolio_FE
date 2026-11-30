@@ -60,6 +60,8 @@ export function MypageAuthGate({
   const accountSwitchedLockedRef = useRef(false)
   const hasTriggeredInitialServerRefreshRef = useRef(false)
   const verifiedPathnameRef = useRef<string | null>(null)
+  const pathnameRef = useRef(pathname)
+  const isSsrUnverifiedRef = useRef(isSsrUnverified)
   const [committedOwnerId, setCommittedOwnerId] = useState<number | null>(
     ssrVerifiedUserId
   )
@@ -113,6 +115,9 @@ export function MypageAuthGate({
   }, [pathname])
 
   useEffect(() => {
+    pathnameRef.current = pathname
+    isSsrUnverifiedRef.current = isSsrUnverified
+
     if (ssrVerifiedUserId !== null) {
       seedBrowserAuthActor(ssrVerifiedUserId)
       if (!accountSwitchedLockedRef.current) {
@@ -244,6 +249,10 @@ export function MypageAuthGate({
   useEffect(() => {
     return subscribeAuthSession((event) => {
       verifyRequestId.current += 1
+      const isCurrentRouteContentVisible =
+        gateStateRef.current === "allowed" &&
+        !isSsrUnverifiedRef.current &&
+        verifiedPathnameRef.current === pathnameRef.current
 
       if (event.type === "authenticated") {
         if (accountSwitchedLockedRef.current) {
@@ -263,7 +272,7 @@ export function MypageAuthGate({
 
         setIsSessionExpired(false)
 
-        if (gateStateRef.current === "allowed") {
+        if (isCurrentRouteContentVisible) {
           return
         }
 
@@ -272,11 +281,8 @@ export function MypageAuthGate({
         return
       }
 
-      if (
-        event.reason === "logged-out" ||
-        gateStateRef.current !== "allowed"
-      ) {
-        // 리다이렉트 완료 전 다른 계정이 로그인하더라도 현재 SSR 본문 소유자 기준(expectedOwnerIdRef)은 절대 지우지 않는다.
+      if (event.reason === "logged-out" || !isCurrentRouteContentVisible) {
+        // 하위 경로 검증 도중이거나 미검증 상태면 숨겨진 배너만 켜두지 않고 즉시 로그인 화면으로 이동한다.
         updateVerifiedPathname(null)
         setIsSessionExpired(false)
         if (!accountSwitchedLockedRef.current) {
@@ -286,7 +292,7 @@ export function MypageAuthGate({
         return
       }
 
-      // 이미 마이페이지 본문이 열린 상태에서 세션만 만료된 경우 소유자 기준 ID는 유지한 채 배너로 안내한다.
+      // 현재 하위 경로 본문이 실제로 열려 있는 상태에서 세션만 만료된 경우 본문을 유지하고 상단 배너로 안내한다.
       setIsSessionExpired(true)
     })
   }, [getLoginRedirectHref, router, updateGateState, updateVerifiedPathname])

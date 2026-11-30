@@ -254,4 +254,10 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - Next.js App Router가 `/mypage/*` 하위 라우트 이동 시 상위 `Layout`을 재실행하지 않고 기존 `initialSsrAuthState`를 유지한 채 새 하위 `children`만 전달하는 특성을 반영하여, `MypageAuthGate`에 `verifiedPathname` 상태를 도입함. 하위 경로(`pathname`)가 바뀌면 해당 경로에 대한 브라우저 소유자 재확인이 완료되기 전까지 첫 렌더부터 새 하위 본문 마운트를 보류하며, 동일 하위 경로에서의 일시 `5xx`는 기존 입력 보존을 그대로 유지함(`ChildRouteNavigationWithReusedLayoutBlocksSwitchedAccountChildren` 스토리 추가).
      - `DELETE /api/users/me`(회원탈퇴) 호출 시 배타 잠금 내부에서 전송 직전 `GET /api/users/me`로 현재 쿠키 소유자와 요청 화면 소유자를 대조해, 다른 계정 쿠키로 바뀐 상태에서는 최초 `DELETE` 요청 자체가 전송되지 않도록 차단함.
      - 호출 전 이미 취소된(`signal.aborted`) 수명주기 요청이 진행 중인 공용 Refresh를 취소하지 않도록 선행 검사하고, Refresh가 HTTP `200` + `success: false` 비정상 본문을 반환할 때는 비-401 응답에 인증 코드를 실어 보내지 않도록 일관화함.
-10. **10차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+10. **10차 독립 재검수 (`head cbd708d`, 판정: `BLOCK` → 반영 완료):**
+   - **P1 (`BLOCK` 항목 및 연관 `WARN` 반영 완료):**
+     - Web Locks 미지원 환경에서는 회원탈퇴(`DELETE /api/users/me`) 역시 잠금 없는 소유자 확인·삭제 분리 전송이 일어나지 않도록 `401`로 차단함.
+     - `MypageAuthGate`의 인증 이벤트 구독 분기 기준을 단순 `gateState === "allowed"`가 아니라 실제 현재 경로 본문 가시 여부(`gateState === "allowed" && !isSsrUnverified && verifiedPathname === pathname`)로 정밀화하여, 하위 경로 전환 검증 도중 세션 만료나 동일 계정 인증 이벤트가 발생했을 때 확인 화면에 고착되지 않고 즉시 로그인 이동·재조회가 수행되도록 수정함.
+     - `withCrossTabRefreshAuthLock`에서 `ifAvailable: true`로 선행 탭과의 Refresh 배타 잠금 경합 여부(`contended`)를 감지하여, `BroadcastChannel`이 없거나 지연된 환경에서도 선행 탭 잠금 해제 직후 `/api/users/me` 확인으로 쿠키가 이미 갱신되었다면 중복 `POST /api/auth/refresh` 호출을 생략함.
+     - Refresh가 HTTP `200` + `{ success: false, code: "AUTH_REQUIRED" }` 비정상 본문을 반환할 때 `ApiError` 생성자의 `response` 인자에서도 비-401 응답의 코드 복원이 일어나지 않도록 차단함.
+11. **11차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

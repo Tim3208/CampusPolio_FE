@@ -40,8 +40,8 @@ type ActiveRemoteRefreshTracker = {
 type BrowserLockManagerLike = {
   request: <T>(
     name: string,
-    options: { mode: "exclusive" | "shared" },
-    callback: () => Promise<T>
+    options: { ifAvailable?: boolean; mode: "exclusive" | "shared" },
+    callback: (lock: unknown) => Promise<T>
   ) => Promise<T>
 }
 
@@ -209,22 +209,42 @@ async function withCrossTabExclusiveAuthLock<T>(
 
 /**
  * 멀티탭 동시 `POST /api/auth/refresh` 경합과 로그인·로그아웃 중 재발급 시작을 막기 위해 Refresh 전용 배타 잠금(`Refresh(배타)`) 안에서 콜백을 실행한다.
- * 잠금 획득 순서는 항상 `Lifecycle -> Refresh`이므로 `Lifecycle(공유)` 내부에서 호출되어도 교착이 발생하지 않는다.
- * @param callback Refresh 배타 잠금 내부에서 실행할 작업
+ * `ifAvailable: true`로 선행 탭과의 잠금 경합 여부(`contended`)를 판별해 전달하며, 잠금 획득 순서는 항상 `Lifecycle -> Refresh`이므로 교착이 발생하지 않는다.
+ * @param callback Refresh 배타 잠금 내부에서 실행할 작업(`contended` 경합 여부 전달)
  * @returns 작업 결과
  */
 async function withCrossTabRefreshAuthLock<T>(
-  callback: () => Promise<T>
+  callback: (meta: { contended: boolean }) => Promise<T>
 ): Promise<T> {
   if (!hasCrossTabAuthLockSupport()) {
-    return callback()
+    return callback({ contended: false })
   }
 
   const locks = (navigator as unknown as { locks: BrowserLockManagerLike }).locks
+  let immediateOutcome: { acquired: true; value: T } | { acquired: false } = {
+    acquired: false,
+  }
+
+  await locks.request(
+    CROSS_TAB_AUTH_REFRESH_LOCK_NAME,
+    { ifAvailable: true, mode: "exclusive" },
+    async (lock) => {
+      if (!lock) {
+        return
+      }
+      const value = await callback({ contended: false })
+      immediateOutcome = { acquired: true, value }
+    }
+  )
+
+  if (immediateOutcome.acquired) {
+    return (immediateOutcome as { acquired: true; value: T }).value
+  }
+
   return locks.request(
     CROSS_TAB_AUTH_REFRESH_LOCK_NAME,
     { mode: "exclusive" },
-    callback
+    () => callback({ contended: true })
   )
 }
 
@@ -1244,7 +1264,7 @@ async function executeBrowserRefreshRequest(
     throw new ApiError(
       message,
       response.status,
-      apiResponse,
+      response.status === 401 ? apiResponse : undefined,
       response.status === 401 ? apiResponse?.code : undefined
     )
   }
@@ -1346,7 +1366,7 @@ function refreshBrowserAccessToken(
   const refreshAbortController = new AbortController()
   activeBrowserRefreshAbortController = refreshAbortController
 
-  const refreshTask = withCrossTabRefreshAuthLock(async () => {
+  const refreshTask = withCrossTabRefreshAuthLock(async ({ contended }) => {
     await flushPendingCrossTabMessages()
 
     if (
@@ -1371,6 +1391,70 @@ function refreshBrowserAccessToken(
       }
       if (peerBeforeStart.outcome === "failed" && peerBeforeStart.status === 401) {
         throw new ApiError("로그인이 만료되었습니다.", 401)
+      }
+    }
+
+    if (contended && completedBrowserRefreshSeq === refreshSeqBeforeLocalCall) {
+      // 선행 탭이 Refresh 잠금을 해제한 직후 BroadcastChannel이 없거나 지연된 경우 실제 쿠키 갱신 여부를 확인해 중복 Refresh를 방지한다.
+      try {
+        const probedMe = await executeSingleApiRequest<unknown>(
+          "/api/users/me",
+          {
+            cache: "no-store",
+            method: "GET",
+            signal: refreshAbortController.signal,
+          }
+        )
+        const probedActorId = extractActorIdFromData(probedMe.data)
+        if (!isBrowserRuntime() || refreshEpoch !== browserAuthEpoch) {
+          return
+        }
+        if (probedActorId === null) {
+          throw new ApiError("서버 응답 형식이 올바르지 않습니다.", 200)
+        }
+        if (
+          actorBeforeRefresh !== null &&
+          probedActorId !== actorBeforeRefresh
+        ) {
+          browserAuthEpoch += 1
+          completedBrowserRefreshSeq = 0
+          knownBrowserActorId = probedActorId
+          verifiedActorForCurrentSharedLease = null
+          notifyAuthSessionAuthenticated({
+            actorId: probedActorId,
+            broadcast: false,
+          })
+          return
+        }
+        knownBrowserActorId = probedActorId
+        completedBrowserRefreshSeq += 1
+        return
+      } catch (probedError) {
+        if (refreshAbortController.signal.aborted) {
+          throw createAbortError(refreshAbortController.signal)
+        }
+
+        if (
+          probedError instanceof ApiError &&
+          probedError.status === 401 &&
+          probedError.code === authErrorCodes.accessTokenExpired
+        ) {
+          // 선행 탭이 일시 장애 등으로 쿠키를 갱신하지 못한 경우에만 현재 탭이 Refresh를 이어서 수행한다.
+        } else {
+          if (
+            isBrowserRuntime() &&
+            refreshEpoch === browserAuthEpoch &&
+            probedError instanceof ApiError &&
+            probedError.status === 401
+          ) {
+            browserAuthEpoch += 1
+            completedBrowserRefreshSeq = 0
+            knownBrowserActorId = null
+            verifiedActorForCurrentSharedLease = null
+            notifyAuthSessionCleared("session-expired", { broadcast: false })
+          }
+          throw probedError
+        }
       }
     }
 
@@ -1494,16 +1578,24 @@ export async function apiRequest<TData>(
       throw createAbortError(init.signal)
     }
 
-    if (
-      lifecycleAction === "withdraw" &&
-      resolveActiveMountedScreenOwner() === "conflict"
-    ) {
-      throw new ApiError(
-        "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
-        401,
-        undefined,
-        authErrorCodes.authRequired
-      )
+    if (lifecycleAction === "withdraw") {
+      if (!hasCrossTabAuthLockSupport()) {
+        throw new ApiError(
+          "세션 동기화 잠금을 사용할 수 없는 환경이어서 요청을 중단했습니다. 다시 시도해 주세요.",
+          401,
+          undefined,
+          authErrorCodes.authRequired
+        )
+      }
+
+      if (resolveActiveMountedScreenOwner() === "conflict") {
+        throw new ApiError(
+          "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+          401,
+          undefined,
+          authErrorCodes.authRequired
+        )
+      }
     }
 
     // 잠금 대기 중 진행 중이던 로컬 Refresh가 Refresh 잠금을 붙잡지 않도록 신호만 즉시 취소하고,
