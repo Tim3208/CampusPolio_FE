@@ -4,6 +4,7 @@ import { http, HttpResponse } from "msw";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import type { ProjectDetail, ProjectFile } from "@/entities/project";
 import type { User } from "@/entities/user";
+import { notifyAuthSessionAuthenticated } from "@/shared/api";
 import { ProjectEditorPage } from "./project-editor-page";
 
 const initialOwnerUser: User = {
@@ -75,9 +76,13 @@ const meta = {
     initialProject: initialProjectFixture,
     initialFiles: initialFilesFixture,
   },
-  /** 각 스토리 시작 전 API 호출 관찰 목록을 초기화한다. */
+  /** 각 스토리 시작 전 API 호출 관찰 목록과 브라우저 세션 소유자를 초기화한다. */
   beforeEach() {
     observedApiRequests = [];
+    notifyAuthSessionAuthenticated({
+      actorId: initialOwnerUser.id,
+      broadcast: false,
+    });
     getRouter().push.mockClear();
   },
 } satisfies Meta<typeof ProjectEditorPage>;
@@ -266,6 +271,59 @@ export const ForbiddenAccess: Story = {
     await expect(canvas.getByRole("link", { name: "프로젝트 상세 보기" })).toHaveAttribute("href", "/projects/4808");
     await expect(canvas.getByRole("link", { name: "내 프로젝트 모음으로" })).toHaveAttribute("href", "/mypage/projects");
     await expect(observedApiRequests).toEqual([]);
+  },
+};
+
+export const CrossTabAccountSwitchBlocksDraftSave: Story = {
+  args: {
+    mode: "create",
+    projectId: undefined,
+    initialUser: initialOwnerUser,
+    initialProject: undefined,
+    initialFiles: undefined,
+  },
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("/api/users/me", ({ request }) => {
+          const url = new URL(request.url);
+          observedApiRequests.push(`${request.method} ${url.pathname}`);
+          return HttpResponse.json({
+            success: true,
+            data: {
+              id: 999,
+              email: "switched@example.ac.kr",
+              universityVerified: true,
+            },
+          });
+        }),
+        http.all("/api/*", ({ request }) => {
+          const url = new URL(request.url);
+          observedApiRequests.push(`${request.method} ${url.pathname}`);
+          return HttpResponse.json(
+            { success: false, code: "UNEXPECTED_WRITE", message: "타 계정 저장 차단 실패" },
+            { status: 500 },
+          );
+        }),
+      ],
+    },
+    docs: {
+      description: {
+        story: "계정 A(808)로 연 작성 화면에서 브라우저 쿠키가 계정 B(999)로 바뀐 경우 초안 생성 요청을 전송하지 않고 로그인 확인 대화상자를 표시합니다.",
+      },
+    },
+  },
+  /** 초기 작성자(808)와 현재 세션 사용자(999)가 다르면 POST /api/projects를 호출하지 않고 입력 초안을 보존한 채 인증 대화상자를 띄운다. */
+  async play({ canvasElement }) {
+    const canvas = within(canvasElement);
+    const titleInput = canvas.getByLabelText("프로젝트 제목");
+    await userEvent.type(titleInput, "계정 A가 작성하던 새 프로젝트");
+    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
+
+    const body = within(canvasElement.ownerDocument.body);
+    await expect(await body.findByText("로그인이 필요합니다")).toBeVisible();
+    await expect(titleInput).toHaveValue("계정 A가 작성하던 새 프로젝트");
+    await expect(observedApiRequests).toEqual(["GET /api/users/me"]);
   },
 };
 

@@ -8,6 +8,7 @@ import { getCurrentUser } from "@/entities/user"
 import {
   ApiError,
   getBrowserRefreshSequence,
+  seedBrowserAuthActor,
   subscribeAuthSession,
 } from "@/shared/api"
 import { appRoutes, getSafeNextPath, queryParams } from "@/shared/config"
@@ -15,6 +16,7 @@ import { Button } from "@/shared/ui/button"
 
 type MypageAuthGateProps = {
   children: ReactNode
+  initialUserId?: number | null
 }
 
 type GateState =
@@ -25,17 +27,24 @@ type GateState =
 
 /**
  * 마이페이지 접근 전 브라우저 인증 상태를 확인하고 401과 일시 장애를 분리한다.
- * 초기 조회 중 토큰 재발급으로 복구된 경우 `router.refresh()`로 SSR 조회 실패 상태를 갱신하며,
- * 진입 후 다른 계정으로 로그인되면 이전 계정 SSR `children`이 재마운트되어 새 계정에 저장되는 일을 막기 위해 계정 변경 안내 화면으로 전환한다.
- * @param children 인증 성공 후 보여줄 마이페이지 화면
+ * SSR에서 렌더링된 사용자(`initialUserId`)와 브라우저 현재 쿠키 사용자가 다르면 이전 계정 본문을 노출하지 않고 즉시 계정 변경 안내로 전환하며,
+ * 한 번 계정 변경이 감지된 뒤에는 경로 이동으로도 이전 SSR 트리가 다시 열리지 않도록 고정한다.
+ * @param props 인증 성공 후 보여줄 마이페이지 화면 및 SSR 초기 사용자 ID
  * @returns 인증 확인 중 UI, 일시 오류/계정 변경 안내 UI, 또는 마이페이지 화면
  */
-export function MypageAuthGate({ children }: MypageAuthGateProps) {
+export function MypageAuthGate({
+  children,
+  initialUserId,
+}: MypageAuthGateProps) {
   const pathname = usePathname()
   const router = useRouter()
   const verifyRequestId = useRef(0)
   const gateStateRef = useRef<GateState>("checking")
-  const verifiedUserIdRef = useRef<number | null>(null)
+  const expectedOwnerIdRef = useRef<number | null>(
+    typeof initialUserId === "number" ? initialUserId : null
+  )
+  const accountSwitchedLockedRef = useRef(false)
+  const hasTriggeredInitialServerRefreshRef = useRef(false)
   const [gateState, setGateState] = useState<GateState>("checking")
   const [isSessionExpired, setIsSessionExpired] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
@@ -56,49 +65,72 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
   }, [pathname])
 
   useEffect(() => {
+    if (typeof initialUserId === "number") {
+      seedBrowserAuthActor(initialUserId)
+      if (
+        !accountSwitchedLockedRef.current &&
+        expectedOwnerIdRef.current === null
+      ) {
+        expectedOwnerIdRef.current = initialUserId
+      }
+    }
+
     const requestId = verifyRequestId.current + 1
     verifyRequestId.current = requestId
 
     /**
      * 현재 로그인 상태를 확인하고 401 인증 만료·비로그인일 때만 로그인 화면으로 이동한다.
-     * 브라우저 토큰 재발급이 일어난 경우 서버 컴포넌트 데이터도 새 쿠키로 다시 불러온다.
+     * SSR 본문 소유자와 다른 계정이 감지되면 본문을 열지 않고 계정 변경 안내로 잠근다.
      */
     async function verifyUser() {
+      if (accountSwitchedLockedRef.current) {
+        return
+      }
+
       const refreshSeqBefore = getBrowserRefreshSequence()
 
       try {
         const user = await getCurrentUser({ cache: "no-store" })
 
-        if (verifyRequestId.current !== requestId) {
+        if (
+          verifyRequestId.current !== requestId ||
+          accountSwitchedLockedRef.current
+        ) {
           return
         }
 
         if (
-          verifiedUserIdRef.current !== null &&
-          verifiedUserIdRef.current !== user.id
+          expectedOwnerIdRef.current !== null &&
+          expectedOwnerIdRef.current !== user.id
         ) {
-          verifiedUserIdRef.current = user.id
+          accountSwitchedLockedRef.current = true
           setIsSessionExpired(false)
           updateGateState("account-switched")
           return
         }
 
         const didRefreshToken = getBrowserRefreshSequence() > refreshSeqBefore
+        const shouldRefreshUnauthenticatedSsr =
+          initialUserId === null && !hasTriggeredInitialServerRefreshRef.current
 
-        verifiedUserIdRef.current = user.id
+        expectedOwnerIdRef.current = user.id
         setIsSessionExpired(false)
         updateGateState("allowed")
 
-        if (didRefreshToken) {
+        if (didRefreshToken || shouldRefreshUnauthenticatedSsr) {
+          hasTriggeredInitialServerRefreshRef.current = true
           router.refresh()
         }
       } catch (error) {
-        if (verifyRequestId.current !== requestId) {
+        if (
+          verifyRequestId.current !== requestId ||
+          accountSwitchedLockedRef.current
+        ) {
           return
         }
 
         if (error instanceof ApiError && error.status === 401) {
-          verifiedUserIdRef.current = null
+          expectedOwnerIdRef.current = null
           setIsSessionExpired(false)
           updateGateState("checking")
           router.replace(getLoginRedirectHref())
@@ -116,32 +148,31 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         verifyRequestId.current += 1
       }
     }
-  }, [getLoginRedirectHref, retryCount, router, updateGateState])
+  }, [getLoginRedirectHref, initialUserId, retryCount, router, updateGateState])
 
   useEffect(() => {
     return subscribeAuthSession((event) => {
       verifyRequestId.current += 1
 
       if (event.type === "authenticated") {
-        setIsSessionExpired(false)
+        if (accountSwitchedLockedRef.current) {
+          return
+        }
 
-        if (gateStateRef.current === "allowed") {
-          const isSameVerifiedUser =
-            verifiedUserIdRef.current !== null &&
-            event.actorId === verifiedUserIdRef.current
-
-          if (isSameVerifiedUser) {
-            return
-          }
-
-          // 다른 계정으로 전환된 경우 이전 계정의 SSR 트리(프로필 초깃값 등)를 다시 열지 않고 계정 변경 안내로 차단한다.
-          verifiedUserIdRef.current =
-            typeof event.actorId === "number" ? event.actorId : null
+        if (
+          expectedOwnerIdRef.current !== null &&
+          event.actorId !== expectedOwnerIdRef.current
+        ) {
+          // 다른 계정으로 전환된 경우 소유자 기준 ID를 덮어쓰지 않고 계정 변경 안내 상태로 잠근다.
+          accountSwitchedLockedRef.current = true
+          setIsSessionExpired(false)
           updateGateState("account-switched")
           return
         }
 
-        if (gateStateRef.current === "account-switched") {
+        setIsSessionExpired(false)
+
+        if (gateStateRef.current === "allowed") {
           return
         }
 
@@ -154,14 +185,15 @@ export function MypageAuthGate({ children }: MypageAuthGateProps) {
         event.reason === "logged-out" ||
         gateStateRef.current !== "allowed"
       ) {
-        verifiedUserIdRef.current = null
+        accountSwitchedLockedRef.current = false
+        expectedOwnerIdRef.current = null
         setIsSessionExpired(false)
         updateGateState("checking")
         router.replace(getLoginRedirectHref())
         return
       }
 
-      // 이미 마이페이지 본문이 열린 상태(프로필 수정 등)에서 세션이 만료되면 입력 유실을 막기 위해 본문을 유지하고 배너로 안내한다.
+      // 이미 마이페이지 본문이 열린 상태에서 세션만 만료된 경우 소유자 기준 ID는 유지한 채 배너로 안내한다.
       setIsSessionExpired(true)
     })
   }, [getLoginRedirectHref, router, updateGateState])

@@ -56,7 +56,11 @@ import {
   type ProjectWritePayload,
 } from "@/entities/project";
 import { getCurrentUser, type User } from "@/entities/user";
-import { ApiError, seedBrowserAuthActor } from "@/shared/api";
+import {
+  ApiError,
+  seedBrowserAuthActor,
+  verifyActiveBrowserSessionActor,
+} from "@/shared/api";
 import {
   appRoutes,
   getProjectDetailPath,
@@ -802,6 +806,16 @@ export function ProjectEditorForm({
   ]);
 
   /**
+   * SSR 초기 소유자(`initialUser.id`)가 전달된 편집 화면에서 쓰기 요청 전 현재 쿠키 세션 소유자가 동일한지 검증한다.
+   * 다른 탭에서 계정이 전환된 경우 이전 계정의 초안·파일 변경이 새 계정 소유로 저장되지 않도록 401 오류로 차단한다.
+   */
+  async function assertInitialEditorOwnerSession() {
+    if (typeof initialUser?.id === "number") {
+      await verifyActiveBrowserSessionActor(initialUser.id);
+    }
+  }
+
+  /**
    * 임시 프로젝트가 없으면 생성하고 진행 중인 생성 Promise를 공유해 중복 초안 생성을 막는다.
    * @returns 저장과 파일 업로드에 사용할 단일 프로젝트 ID
    */
@@ -1003,6 +1017,7 @@ export function ProjectEditorForm({
     let uploadedCount = 0;
 
     try {
+      await assertInitialEditorOwnerSession();
       for (const file of nextFiles) {
         const preflightIssue = validateProjectUploadImageFile(file);
 
@@ -1181,6 +1196,7 @@ export function ProjectEditorForm({
     setNotice("");
 
     try {
+      await assertInitialEditorOwnerSession();
       await deleteProjectFile(asset.fileId);
       filesMutationSeqRef.current += 1;
       deletedFileIdsRef.current.add(asset.fileId);
@@ -1309,6 +1325,7 @@ export function ProjectEditorForm({
     setNotice("");
 
     try {
+      await assertInitialEditorOwnerSession();
       const targetProjectId = await ensureDraftProjectId();
       await updateProject(targetProjectId, payload, writeValidationOptions);
       router.push(appRoutes.mypageProjects);
@@ -1369,6 +1386,7 @@ export function ProjectEditorForm({
     setNotice("");
 
     try {
+      await assertInitialEditorOwnerSession();
       const targetProjectId = await ensureDraftProjectId();
       await publishProject(targetProjectId, payload, writeValidationOptions);
       router.push(appRoutes.mypageProjects);
@@ -1418,6 +1436,7 @@ export function ProjectEditorForm({
         setSavingAction("verify-handoff");
 
         try {
+          await assertInitialEditorOwnerSession();
           const ensuredId = await ensureDraftProjectId();
           await updateProject(
             ensuredId,

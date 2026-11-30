@@ -10,6 +10,7 @@ export {
   apiRequest,
   getBrowserRefreshSequence,
   seedBrowserAuthActor,
+  verifyActiveBrowserSessionActor,
   type ApiRequestInit,
 } from "./client"
 export {

@@ -274,6 +274,9 @@ export const InPageSessionExpiredPreservesDraftAndShowsBanner: Story = {
     await expect(
       await canvas.findByRole("heading", { name: "마이페이지 보호 영역" })
     ).toBeVisible()
+    const nicknameInput = canvas.getByLabelText("임시 닉네임 입력")
+    await userEvent.clear(nicknameInput)
+    await userEvent.type(nicknameInput, "직접 수정한 닉네임 초안")
     await userEvent.click(
       canvas.getByRole("button", { name: "내부 만료 요청 실행" })
     )
@@ -281,9 +284,28 @@ export const InPageSessionExpiredPreservesDraftAndShowsBanner: Story = {
       await canvas.findByRole("link", { name: "다시 로그인하기" })
     ).toHaveAttribute("href", "/login?next=%2Fmypage%2Fsettings")
     expect(canvas.getByLabelText("임시 닉네임 입력")).toHaveValue(
-      "보존해야 하는 입력값"
+      "직접 수정한 닉네임 초안"
     )
     expect(getRouter().replace).not.toHaveBeenCalled()
+  },
+}
+
+export const InitialSsrUserMismatchBlocksStaleChildren: Story = {
+  args: {
+    initialUserId: 2,
+  },
+  parameters: {
+    msw: { handlers: createGateHandlers("cross-tab-account-switch") },
+  },
+  /** SSR이 계정 B(2)로 렌더링된 직후 브라우저 쿠키가 계정 A(1)로 확인되면 이전 SSR 본문을 마운트하지 않고 계정 변경 안내를 표시한다. */
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "로그인 계정이 변경되었습니다"
+    )
+    expect(
+      canvas.queryByRole("heading", { name: "마이페이지 보호 영역" })
+    ).not.toBeInTheDocument()
   },
 }
 

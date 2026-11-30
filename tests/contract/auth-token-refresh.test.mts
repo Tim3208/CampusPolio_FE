@@ -123,6 +123,7 @@ const {
   ApiError,
   apiRequest,
   subscribeAuthSession,
+  verifyActiveBrowserSessionActor,
 } = await import("../../src/shared/api/index.ts")
 const {
   authApiPaths,
@@ -255,7 +256,13 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         }
 
         return jsonResponse(200, {
-          data: { ok: true, url },
+          data: {
+            email: "student@syu.ac.kr",
+            id: 1,
+            ok: true,
+            universityVerified: true,
+            url,
+          },
           success: true,
         })
       }
@@ -306,11 +313,11 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         fileName: "cover.png",
         size: "binary-image-payload".length,
       })
-      assert.equal(calls.length, 3)
+      assert.equal(calls.length, 4)
       assert.equal(calls[0].contentType, null)
-      assert.equal(calls[2].contentType, null)
+      assert.equal(calls[3].contentType, null)
 
-      // 4-A. 일반 204 No Content 엔드포인트(첨부 파일 삭제)는 만료 후 Refresh + 1회 재시도로 정상 복구된다.
+      // 4-A. 일반 204 No Content 엔드포인트(첨부 파일 삭제)는 만료 후 Refresh + 실시간 쿠키 주체 확인 + 1회 재시도로 정상 복구된다.
       calls.length = 0
       events.length = 0
       tokenState = "expired"
@@ -318,7 +325,7 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         method: "DELETE",
       })
       assert.deepEqual(fileDeleteRes, { success: true })
-      assert.equal(calls.length, 3)
+      assert.equal(calls.length, 4)
       assert.deepEqual(events, [])
 
       // 4-B. 비가역 계정 수명주기 요청인 회원 탈퇴(DELETE /api/users/me)는 자동 Refresh/재시도 대상에서 제외되며, 유효 세션에서 성공 시 세션 해제 이벤트를 발행한다.
@@ -1494,6 +1501,77 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
         peerChannel.close()
         unsubMultiPeer()
       }
+    })
+
+    // BroadcastChannel 신호가 전혀 없거나 지연되더라도, Refresh 완료 직후 상대 탭이 쿠키를 계정 B(2)로 바꾼 경우 재시도 직전 /api/users/me 검증으로 쓰기 재전송을 차단한다.
+    await withBrowserRuntime(async () => {
+      const silentSwitchCalls: string[] = []
+      let cookieSwitchedAfterRefresh = false
+      let firstSilentPatch = true
+
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        const method = (init?.method ?? "GET").toUpperCase()
+        silentSwitchCalls.push(`${method} ${url}`)
+
+        if (url === "/api/users/me" && method === "GET") {
+          return jsonResponse(200, {
+            data: {
+              email: cookieSwitchedAfterRefresh
+                ? "userB@syu.ac.kr"
+                : "userA@syu.ac.kr",
+              id: cookieSwitchedAfterRefresh ? 2 : 1,
+              universityVerified: true,
+            },
+            success: true,
+          })
+        }
+
+        if (url === authApiPaths.refresh) {
+          // Refresh 자체는 계정 A(1)로 성공했으나 직후 재시도 전 다른 탭이 쿠키를 계정 B(2)로 교체한 상황
+          cookieSwitchedAfterRefresh = true
+          return jsonResponse(200, {
+            data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+            success: true,
+          })
+        }
+
+        if (url === "/api/profile?silent-cookie-switch=1" && firstSilentPatch) {
+          firstSilentPatch = false
+          return jsonResponse(401, {
+            code: authErrorCodes.accessTokenExpired,
+            message: "계정 A 만료",
+            success: false,
+          })
+        }
+
+        return jsonResponse(200, { data: { updated: true }, success: true })
+      }
+
+      await apiRequest("/api/users/me")
+      await assert.rejects(
+        () =>
+          apiRequest("/api/profile?silent-cookie-switch=1", {
+            body: { nickname: "계정A작성값" },
+            method: "PATCH",
+          }),
+        (error: unknown) => error instanceof ApiError && error.status === 401
+      )
+      assert.deepEqual(silentSwitchCalls, [
+        "GET /api/users/me",
+        "PATCH /api/profile?silent-cookie-switch=1",
+        "POST /api/auth/refresh",
+        "GET /api/users/me",
+      ])
+
+      // 에디터 등 초기 소유자 ID가 고정된 화면에서 verifyActiveBrowserSessionActor(1) 호출 시 현재 쿠키가 계정 B(2)면 즉시 401로 차단한다.
+      await assert.rejects(
+        () => verifyActiveBrowserSessionActor(1),
+        (error: unknown) =>
+          error instanceof ApiError &&
+          error.status === 401 &&
+          error.code === authErrorCodes.authRequired
+      )
     })
   })
 })

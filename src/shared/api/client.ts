@@ -319,6 +319,59 @@ export function seedBrowserAuthActor(userId: number | null | undefined): void {
 }
 
 /**
+ * 화면을 처음 렌더링할 때 확인된 소유 사용자 ID(`expectedActorId`)와 현재 브라우저 쿠키 세션의 실제 사용자 ID가 일치하는지 검증한다.
+ * 다른 탭에서 계정이 전환된 경우(`BroadcastChannel` 미지원 환경 포함) 쓰기 요청 전송 전에 `401 AUTH_REQUIRED` 예외로 차단한다.
+ * @param expectedActorId 현재 편집 화면을 소유한 양수 사용자 ID
+ */
+export async function verifyActiveBrowserSessionActor(
+  expectedActorId: number
+): Promise<void> {
+  if (
+    !isBrowserRuntime() ||
+    typeof expectedActorId !== "number" ||
+    !Number.isSafeInteger(expectedActorId) ||
+    expectedActorId <= 0
+  ) {
+    return
+  }
+
+  if (knownBrowserActorId !== null && knownBrowserActorId !== expectedActorId) {
+    throw new ApiError(
+      "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+      401,
+      undefined,
+      authErrorCodes.authRequired
+    )
+  }
+
+  const meResponse = await apiRequest<unknown>("/api/users/me", {
+    cache: "no-store",
+    method: "GET",
+  })
+  const liveActorId = extractActorIdFromData(meResponse.data)
+
+  if (liveActorId !== expectedActorId) {
+    if (liveActorId !== null && knownBrowserActorId !== liveActorId) {
+      advanceBrowserAuthEpochAndAbortRefresh({
+        broadcast: false,
+        nextActorId: liveActorId,
+      })
+      notifyAuthSessionAuthenticated({
+        actorId: liveActorId,
+        broadcast: false,
+      })
+    }
+
+    throw new ApiError(
+      "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+      401,
+      undefined,
+      authErrorCodes.authRequired
+    )
+  }
+}
+
+/**
  * 요청 메서드가 서버 상태를 변경하지 않는 읽기 전용 메서드(`GET`, `HEAD`)인지 확인한다.
  * @param method HTTP 메서드 문자열
  * @returns 읽기 전용 메서드 여부
@@ -1259,7 +1312,7 @@ export async function apiRequest<TData>(
       throw createAbortError(init.signal)
     }
 
-    // 교차 탭 공유 잠금 및 매크로태스크 드레인 후 세대·사용자 ID를 재확인해 다른 탭 로그인 쿠키로의 쓰기 재전송을 차단한다.
+    // 교차 탭 공유 잠금 안에서 실제 쿠키 주체(`/api/users/me`)와 세대·사용자 ID를 검증해 BroadcastChannel 지연·미지원 환경에서도 타 계정 쿠키로의 쓰기 재전송을 차단한다.
     const retriedResponse = await withCrossTabAuthLock("shared", async () => {
       if (!isSafeReadOnlyMethod(init.method)) {
         await flushPendingCrossTabMessages()
@@ -1278,6 +1331,62 @@ export async function apiRequest<TData>(
         (actorIdAtStart === null || knownBrowserActorId !== actorIdAtStart)
       ) {
         throw initialError
+      }
+
+      if (!isSafeReadOnlyMethod(init.method)) {
+        let liveMeResponse: ApiResponse<unknown>
+        try {
+          liveMeResponse = await executeSingleApiRequest<unknown>(
+            "/api/users/me",
+            {
+              cache: "no-store",
+              method: "GET",
+              signal: init.signal,
+            }
+          )
+        } catch (meError) {
+          if (init.signal?.aborted) {
+            throw createAbortError(init.signal)
+          }
+
+          if (meError instanceof ApiError && meError.status === 401) {
+            if (isBrowserRuntime() && browserAuthEpoch === requestEpochAtStart) {
+              browserAuthEpoch += 1
+              completedBrowserRefreshSeq = 0
+              knownBrowserActorId = null
+              notifyAuthSessionCleared("session-expired", { broadcast: false })
+            }
+            throw initialError
+          }
+
+          throw meError
+        }
+
+        const liveCookieActorId = extractActorIdFromData(liveMeResponse.data)
+        if (liveCookieActorId === null) {
+          throw new ApiError("서버 응답 형식이 올바르지 않습니다.", 200)
+        }
+
+        if (liveCookieActorId !== actorIdAtStart) {
+          if (isBrowserRuntime() && browserAuthEpoch === requestEpochAtStart) {
+            browserAuthEpoch += 1
+            completedBrowserRefreshSeq = 0
+            knownBrowserActorId = liveCookieActorId
+            notifyAuthSessionAuthenticated({
+              actorId: liveCookieActorId,
+              broadcast: false,
+            })
+          }
+          throw initialError
+        }
+
+        if (init.signal?.aborted) {
+          throw createAbortError(init.signal)
+        }
+
+        if (browserAuthEpoch !== requestEpochAtStart) {
+          throw initialError
+        }
       }
 
       if (

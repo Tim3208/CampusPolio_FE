@@ -219,4 +219,14 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
    - **비차단 참고·후속 기록 항목 (`WARN`, 현 범위에서는 코드 변경 없이 기록 유지):**
      - `NEXT_PUBLIC_USE_MOCK_API=true` 개발용 내장 Mock에서 브라우저가 Server Action(`executeMockServerApiRequest`)을 호출하는 도중 클라이언트 `AbortSignal`이 취소되면, 브라우저 `document.cookie` 반영은 차단되지만 이미 출발한 개발 서버 프로세스 메모리의 Mock 세션 맵 회전 자체는 선반영될 수 있음(실제 프로덕션/백엔드 API 경로와는 무관한 로컬 Mock 한계).
      - SSR 직접 진입(`/projects/new`, `/projects/[projectId]/edit` 최초 요청 시 이미 `accessToken`이 만료된 경우)은 Server Component가 브라우저로 `Set-Cookie`를 전달할 수 없는 Next.js 구조상 기존대로 `/login?next=...`로 이동하며, 무중단 SSR 갱신이 필요할 경우 추후 Next.js Proxy/Middleware 계층에서 별도 과제로 다룬다.
-5. **5차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+5. **5차 독립 재검수 (`head 2ab6ddb`, 판정: `BLOCK` → 반영 완료):**
+   - **P0 (`BLOCK` 항목 반영 완료):**
+     - `BroadcastChannel` 미지원·지연 환경에서도 비-읽기 요청(`POST`·`PATCH`·`PUT`·`DELETE`)을 재전송하기 직전에 공유 잠금(`shared` Web Lock) 내부에서 `GET /api/users/me`를 직접 호출해 현재 브라우저 쿠키의 실제 사용자 ID(`liveCookieActorId`)를 서버 기준으로 재검증하도록 보강함.
+     - `ProjectEditorForm`에서 초기 작성자(`initialUser.id`)가 전달된 경우 초안 생성·저장·발행·파일 업로드·파일 삭제 실행 전에 `verifyActiveBrowserSessionActor(initialUser.id)`로 현재 세션 사용자 일치 여부를 검증하여, 다른 탭에서 계정이 바뀐 뒤 이전 계정의 작성 내용이 새 계정 소유로 저장되지 않도록 차단함(`ProjectEditorPage` 스토리 추가).
+     - `src/app/mypage/layout.tsx`에서 SSR 시점의 사용자 ID(`initialUserId`)를 `MypageAuthGate`에 전달하고, `MypageAuthGate`가 SSR 소유자 기준 ID(`expectedOwnerIdRef`)를 덮어쓰지 않고 고정(`accountSwitchedLockedRef`)하도록 수정하여 SSR과 브라우저 `/api/users/me` 사이 계정 불일치나 계정 전환 후 경로 이동 시에도 이전 계정 SSR 본문이 절대 노출되지 않게 차단함(`MypageAuthGate` 스토리 보강).
+   - **비차단 참고·후속 기록 항목 (`WARN`, 사용자 지침에 따라 코드 변경 없이 기록 유지):**
+     - 멀티탭 Refresh Token 회전 경합 시 상대 탭 완료 신호 대기 시간(`REMOTE_REFRESH_WAIT_TIMEOUT_MS = 3000ms`)을 초과할 정도로 백엔드 응답이 극단적으로 지연되는 경우 세션 만료로 처리될 수 있음.
+     - 로그인·로그아웃 요청 시작 시 진행 중 Refresh 차단을 위해 세대를 먼저 전환하므로, 만약 로그아웃 API 자체가 `5xx`로 실패한 직후에는 다음 `/api/users/me` 조회가 성공하기 전까지 기존 화면의 만료된 쓰기 요청이 자동 재발급 대신 `401` 안내를 표시함.
+     - 프론트엔드는 계정 혼선 방지를 위해 `POST /api/auth/refresh` 성공 응답에 `success: true`와 양의 안전 정수 `data.id`가 포함될 것을 요구하므로, 백엔드 OpenAPI 스키마(`api.md`의 `ApiResponseLoginResponse` / `LoginResponse`)에서도 해당 필수성과 범위를 계속 유지해야 함.
+     - 개발·테스트 전용 픽스처 쿠키 `accessToken=mock-expired`는 반복 시뮬레이션을 위해 항상 사용자 `1`의 만료 토큰으로 해석되도록 고정되어 있음(실제 동적 세션 토큰 `mock-sess-*`는 로그아웃·회전 시 폐기 목록이 정상 적용됨).
+6. **6차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
