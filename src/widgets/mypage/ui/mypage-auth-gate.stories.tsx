@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
-import { getRouter } from "@storybook/nextjs-vite/navigation.mock"
+import { getRouter, usePathname } from "@storybook/nextjs-vite/navigation.mock"
 import { http, HttpResponse } from "msw"
 import { expect, userEvent, waitFor, within } from "storybook/test"
 
@@ -45,6 +45,7 @@ function resetGateRequests() {
     gateState.userAttempts = 0
     gateState.refreshAttempts = 0
     gateState.refreshed = false
+    usePathname.mockRestore()
   }
 }
 
@@ -551,6 +552,61 @@ export const AllowedGateBlocksUnverifiedSsrPropsImmediately: Story = {
     await waitFor(() => {
       expect(getRouter().refresh).toHaveBeenCalled()
     })
+  },
+}
+
+/** 레이아웃은 계정 A(1)로 재사용된 채 하위 라우트 경로와 children만 교체되는 App Router 소프트 내비게이션 하네스 */
+function ReusedLayoutChildRouteHarness() {
+  const [routeSlotLabel, setRouteSlotLabel] = useState("내프로젝트모음_계정A")
+
+  return (
+    <MypageAuthGate initialSsrAuthState={{ status: "authenticated", userId: 1 }}>
+      <main className="space-y-4 p-8">
+        <h1 className="text-xl font-bold text-gray-01">{routeSlotLabel}</h1>
+        <button
+          type="button"
+          onClick={() => {
+            gateState.activeUserId = 2
+            usePathname.mockReturnValue("/mypage/settings")
+            setRouteSlotLabel("설정페이지_계정B프로필")
+          }}
+        >
+          계정 전환 직후 설정 탭 이동
+        </button>
+      </main>
+    </MypageAuthGate>
+  )
+}
+
+export const ChildRouteNavigationWithReusedLayoutBlocksSwitchedAccountChildren: Story = {
+  parameters: {
+    msw: { handlers: createGateHandlers("cross-tab-account-switch") },
+    nextjs: {
+      appDirectory: true,
+      navigation: { pathname: "/mypage/projects" },
+    },
+  },
+  render: () => <ReusedLayoutChildRouteHarness />,
+  /** 레이아웃이 계정 A(1)로 유지된 상태에서 계정 B(2) 쿠키로 하위 경로(/mypage/settings)가 교체되어도 B의 설정 본문을 절대 노출하지 않고 계정 변경 안내로 전환한다. */
+  play: async ({ canvasElement }) => {
+    usePathname.mockReturnValue("/mypage/projects")
+    const canvas = within(canvasElement)
+    await expect(
+      await canvas.findByRole("heading", { name: "내프로젝트모음_계정A" })
+    ).toBeVisible()
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "계정 전환 직후 설정 탭 이동" })
+    )
+    expect(
+      canvas.queryByRole("heading", { name: "설정페이지_계정B프로필" })
+    ).not.toBeInTheDocument()
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "로그인 계정이 변경되었습니다"
+    )
+    expect(
+      canvas.queryByRole("heading", { name: "설정페이지_계정B프로필" })
+    ).not.toBeInTheDocument()
   },
 }
 

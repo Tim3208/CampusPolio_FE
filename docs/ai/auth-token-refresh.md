@@ -249,4 +249,9 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
      - `MypageAuthGate`에 렌더 단계 상태(`committedOwnerId`) 기반 즉시 가드(`hasRenderTimeSsrOwnerConflict`·`isSsrUnverified`)를 추가하여, 이미 `allowed`인 상태에서 타 계정 또는 `unverified` SSR props와 새 `children`이 전달되더라도 `useEffect` 실행 전 첫 렌더 프레임부터 새 본문 마운트를 즉시 차단함.
      - 이미 검증된 본문이 열린(`allowed`) 마이페이지에서 경로·props 변경에 따른 재확인 조회가 일시적인 `5xx`/네트워크 오류로 실패할 때 하위 폼을 `temporary-error`로 언마운트하지 않고 입력 중인 변경사항을 보존하도록 보강함(`AllowedGatePreservesDraftOnTransient503AndBlocksSwitchedSsrProps` 스토리 추가).
      - 쓰기 재시도 직전 `GET /api/users/me`가 `401`을 반환할 때는 쓰기 재전송만 차단하고 `session-expired` 전역 이벤트는 Refresh API `401`에서만 발행하도록 일관성을 맞춤.
-9. **9차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.
+9. **9차 독립 재검수 (`head 18e5d59`, 판정: `BLOCK` → 반영 완료):**
+   - **P0/P1 (`BLOCK` 항목 및 연관 `WARN` 반영 완료):**
+     - Next.js App Router가 `/mypage/*` 하위 라우트 이동 시 상위 `Layout`을 재실행하지 않고 기존 `initialSsrAuthState`를 유지한 채 새 하위 `children`만 전달하는 특성을 반영하여, `MypageAuthGate`에 `verifiedPathname` 상태를 도입함. 하위 경로(`pathname`)가 바뀌면 해당 경로에 대한 브라우저 소유자 재확인이 완료되기 전까지 첫 렌더부터 새 하위 본문 마운트를 보류하며, 동일 하위 경로에서의 일시 `5xx`는 기존 입력 보존을 그대로 유지함(`ChildRouteNavigationWithReusedLayoutBlocksSwitchedAccountChildren` 스토리 추가).
+     - `DELETE /api/users/me`(회원탈퇴) 호출 시 배타 잠금 내부에서 전송 직전 `GET /api/users/me`로 현재 쿠키 소유자와 요청 화면 소유자를 대조해, 다른 계정 쿠키로 바뀐 상태에서는 최초 `DELETE` 요청 자체가 전송되지 않도록 차단함.
+     - 호출 전 이미 취소된(`signal.aborted`) 수명주기 요청이 진행 중인 공용 Refresh를 취소하지 않도록 선행 검사하고, Refresh가 HTTP `200` + `success: false` 비정상 본문을 반환할 때는 비-401 응답에 인증 코드를 실어 보내지 않도록 일관화함.
+10. **10차 최종 독립 재검수:** 아래 검증 통과 후 최종 판정을 기록한다.

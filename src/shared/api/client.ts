@@ -1245,7 +1245,7 @@ async function executeBrowserRefreshRequest(
       message,
       response.status,
       apiResponse,
-      apiResponse?.code
+      response.status === 401 ? apiResponse?.code : undefined
     )
   }
 
@@ -1490,11 +1490,100 @@ export async function apiRequest<TData>(
     : null
 
   if (lifecycleAction) {
+    if (init.signal?.aborted) {
+      throw createAbortError(init.signal)
+    }
+
+    if (
+      lifecycleAction === "withdraw" &&
+      resolveActiveMountedScreenOwner() === "conflict"
+    ) {
+      throw new ApiError(
+        "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+        401,
+        undefined,
+        authErrorCodes.authRequired
+      )
+    }
+
     // 잠금 대기 중 진행 중이던 로컬 Refresh가 Refresh 잠금을 붙잡지 않도록 신호만 즉시 취소하고,
     // 세대 증가와 완료 알림은 배타 잠금을 실제로 획득한 작업 내부에서만 순서대로 수행한다.
     activeBrowserRefreshAbortController?.abort()
     return withCrossTabExclusiveAuthLock(async () => {
+      if (init.signal?.aborted) {
+        throw createAbortError(init.signal)
+      }
+
       const previousActorId = knownBrowserActorId
+
+      if (lifecycleAction === "withdraw") {
+        await flushPendingCrossTabMessages()
+
+        if (init.signal?.aborted) {
+          throw createAbortError(init.signal)
+        }
+
+        const mountedWithdrawOwner = resolveActiveMountedScreenOwner()
+        if (mountedWithdrawOwner === "conflict") {
+          throw new ApiError(
+            "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+            401,
+            undefined,
+            authErrorCodes.authRequired
+          )
+        }
+
+        const expectedWithdrawOwnerId =
+          typeof mountedWithdrawOwner === "number"
+            ? mountedWithdrawOwner
+            : previousActorId
+
+        if (
+          expectedWithdrawOwnerId === null ||
+          (knownBrowserActorId !== null &&
+            knownBrowserActorId !== expectedWithdrawOwnerId)
+        ) {
+          throw new ApiError(
+            "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+            401,
+            undefined,
+            authErrorCodes.authRequired
+          )
+        }
+
+        const liveMeBeforeWithdraw = await executeSingleApiRequest<unknown>(
+          "/api/users/me",
+          {
+            cache: "no-store",
+            method: "GET",
+            signal: init.signal,
+          }
+        )
+        const liveWithdrawActorId = extractActorIdFromData(
+          liveMeBeforeWithdraw.data
+        )
+        if (liveWithdrawActorId === null) {
+          throw new ApiError("서버 응답 형식이 올바르지 않습니다.", 200)
+        }
+
+        if (liveWithdrawActorId !== expectedWithdrawOwnerId) {
+          advanceBrowserAuthEpochAndAbortRefresh({
+            broadcast: false,
+            nextActorId: liveWithdrawActorId,
+          })
+          notifyAuthSessionAuthenticated({
+            actorId: liveWithdrawActorId,
+            broadcast: false,
+          })
+          throw new ApiError(
+            "로그인 계정이 변경되었습니다. 다시 로그인해 주세요.",
+            401,
+            undefined,
+            authErrorCodes.authRequired
+          )
+        }
+      }
+
       verifiedActorForCurrentSharedLease = null
       advanceBrowserAuthEpochAndAbortRefresh({ broadcast: true })
 

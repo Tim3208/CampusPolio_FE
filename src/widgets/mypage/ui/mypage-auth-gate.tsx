@@ -59,9 +59,11 @@ export function MypageAuthGate({
   const unregisterOwnerRef = useRef<(() => void) | null>(null)
   const accountSwitchedLockedRef = useRef(false)
   const hasTriggeredInitialServerRefreshRef = useRef(false)
+  const verifiedPathnameRef = useRef<string | null>(null)
   const [committedOwnerId, setCommittedOwnerId] = useState<number | null>(
     ssrVerifiedUserId
   )
+  const [verifiedPathname, setVerifiedPathname] = useState<string | null>(null)
   const [gateState, setGateState] = useState<GateState>("checking")
   const [isSessionExpired, setIsSessionExpired] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
@@ -70,6 +72,12 @@ export function MypageAuthGate({
     committedOwnerId !== null &&
     ssrVerifiedUserId !== null &&
     ssrVerifiedUserId !== committedOwnerId
+
+  /** 검증 완료된 현재 하위 라우트 경로를 ref와 상태에 동시에 기록한다. */
+  const updateVerifiedPathname = useCallback((nextPathname: string | null) => {
+    verifiedPathnameRef.current = nextPathname
+    setVerifiedPathname(nextPathname)
+  }, [])
 
   /** 현재 마이페이지 트리의 소유자 ID를 공통 API 클라이언트에 고정 등록해 하위 폼의 첫 쓰기 요청부터 보호한다. */
   const bindScreenOwner = useCallback((ownerId: number) => {
@@ -122,6 +130,7 @@ export function MypageAuthGate({
       }
     }
 
+    const currentPathname = pathname
     const requestId = verifyRequestId.current + 1
     verifyRequestId.current = requestId
 
@@ -176,6 +185,7 @@ export function MypageAuthGate({
         expectedOwnerIdRef.current = user.id
         setCommittedOwnerId(user.id)
         bindScreenOwner(user.id)
+        updateVerifiedPathname(currentPathname)
         setIsSessionExpired(false)
         updateGateState("allowed")
 
@@ -191,14 +201,19 @@ export function MypageAuthGate({
         }
 
         if (error instanceof ApiError && error.status === 401) {
+          updateVerifiedPathname(null)
           setIsSessionExpired(false)
           updateGateState("checking")
           router.replace(getLoginRedirectHref())
           return
         }
 
-        if (gateStateRef.current === "allowed" && !isSsrUnverified) {
-          // 이미 검증된 본문이 열린 상태에서 경로 이동·재확인 도중 일시적인 네트워크/5xx 장애가 발생해도 작성 중인 하위 폼을 언마운트하지 않는다.
+        if (
+          gateStateRef.current === "allowed" &&
+          !isSsrUnverified &&
+          verifiedPathnameRef.current === currentPathname
+        ) {
+          // 이미 검증된 동일 하위 경로에서 재확인 도중 일시적인 네트워크/5xx 장애가 발생해도 작성 중인 하위 폼을 언마운트하지 않는다.
           return
         }
 
@@ -218,10 +233,12 @@ export function MypageAuthGate({
     getLoginRedirectHref,
     initialSsrAuthState,
     isSsrUnverified,
+    pathname,
     retryCount,
     router,
     ssrVerifiedUserId,
     updateGateState,
+    updateVerifiedPathname,
   ])
 
   useEffect(() => {
@@ -260,6 +277,7 @@ export function MypageAuthGate({
         gateStateRef.current !== "allowed"
       ) {
         // 리다이렉트 완료 전 다른 계정이 로그인하더라도 현재 SSR 본문 소유자 기준(expectedOwnerIdRef)은 절대 지우지 않는다.
+        updateVerifiedPathname(null)
         setIsSessionExpired(false)
         if (!accountSwitchedLockedRef.current) {
           updateGateState("checking")
@@ -271,7 +289,7 @@ export function MypageAuthGate({
       // 이미 마이페이지 본문이 열린 상태에서 세션만 만료된 경우 소유자 기준 ID는 유지한 채 배너로 안내한다.
       setIsSessionExpired(true)
     })
-  }, [getLoginRedirectHref, router, updateGateState])
+  }, [getLoginRedirectHref, router, updateGateState, updateVerifiedPathname])
 
   /** 일시적인 서버·네트워크 오류 이후 로그인 상태 확인을 다시 시도한다. */
   const handleRetry = () => {
@@ -340,7 +358,11 @@ export function MypageAuthGate({
     )
   }
 
-  if (gateState !== "allowed" || isSsrUnverified) {
+  if (
+    gateState !== "allowed" ||
+    isSsrUnverified ||
+    verifiedPathname !== pathname
+  ) {
     return (
       <main className="flex flex-1 items-center justify-center bg-[#f5f8fb] px-6 py-16">
         <p className="text-sm text-gray-03">로그인 상태를 확인하고 있습니다.</p>

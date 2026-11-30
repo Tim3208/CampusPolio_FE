@@ -350,7 +350,7 @@ test("1·2·3단계: 정상 로그인, credentials 유지, ACCESS_TOKEN_EXPIRED 
         method: "DELETE",
       })
       assert.deepEqual(withdrawRes, { success: true })
-      assert.equal(calls.length, 1)
+      assert.equal(calls.length, 2)
       assert.deepEqual(events, ["cleared:logged-out"])
 
       // 5. 일회성 ReadableStream 본문은 첫 전송에서 소비되므로 자동 재시도하지 않는다.
@@ -1288,9 +1288,9 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
       "POST /api/auth/refresh",
     ])
 
-    // 회원탈퇴(DELETE /api/users/me)는 비가역 계정 수명주기 요청이므로 만료 시 자동 Refresh/재시도 자체를 수행하지 않아 타 계정으로 재전송될 수 없다.
+    // 회원탈퇴(DELETE /api/users/me)는 배타 잠금 내부에서 실시간 쿠키 주체(/api/users/me)를 먼저 대조하므로, 쿠키가 계정 B(2)로 바뀌었거나 만료된 경우 최초 DELETE 전송 자체를 차단한다.
     const withdrawMismatchCalls: string[] = []
-    let firstWithdrawAttempt = true
+    let currentWithdrawMeId = 1
     globalThis.fetch = async (input, init) => {
       const url = String(input)
       const method = (init?.method ?? "GET").toUpperCase()
@@ -1298,24 +1298,12 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
 
       if (url === "/api/users/me" && method === "GET") {
         return jsonResponse(200, {
-          data: { email: "userA@syu.ac.kr", id: 1, universityVerified: true },
+          data: {
+            email: `user${currentWithdrawMeId}@syu.ac.kr`,
+            id: currentWithdrawMeId,
+            universityVerified: true,
+          },
           success: true,
-        })
-      }
-
-      if (url === authApiPaths.refresh) {
-        return jsonResponse(200, {
-          data: { email: "userB@syu.ac.kr", id: 2, universityVerified: true },
-          success: true,
-        })
-      }
-
-      if (url === "/api/users/me" && method === "DELETE" && firstWithdrawAttempt) {
-        firstWithdrawAttempt = false
-        return jsonResponse(401, {
-          code: authErrorCodes.accessTokenExpired,
-          message: "계정 A 탈퇴 요청 만료",
-          success: false,
         })
       }
 
@@ -1323,13 +1311,17 @@ test("9단계 무한 재시도·경합 방어: 인증 엔드포인트 제외, �
     }
 
     await apiRequest("/api/users/me")
+    currentWithdrawMeId = 2
     await assert.rejects(
       () => apiRequest("/api/users/me", { method: "DELETE" }),
-      (error: unknown) => error instanceof ApiError && error.status === 401
+      (error: unknown) =>
+        error instanceof ApiError &&
+        error.status === 401 &&
+        error.code === authErrorCodes.authRequired
     )
     assert.deepEqual(withdrawMismatchCalls, [
       "GET /api/users/me",
-      "DELETE /api/users/me",
+      "GET /api/users/me",
     ])
 
     // Refresh 응답이 204이거나 data.id가 누락된 200 응답이면 유효 재발급으로 인정하지 않고 재시도를 차단한다.
