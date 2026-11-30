@@ -127,6 +127,7 @@ const {
   publishProject,
   searchProjects,
   updateProject,
+  isSameProjectStorageAssetUrl,
   validateProjectUploadImageFile,
   validateProjectWritePayload,
 } = await import("../../src/entities/project/index.ts");
@@ -480,6 +481,50 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
       assert.equal(thumbPublish.payload.thumbnail, allowedThumbnail);
     }
   }
+
+  // 비-대표 이미지(CONTENT_IMAGE 등)로 업로드된 임시 URL은 대표 이미지 필드에 붙여넣어도 차단된다.
+  const contentOnlyUploadUrl =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/body-only.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=bodyonly";
+  const nonThumbSet = new Set([contentOnlyUploadUrl]);
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: contentOnlyUploadUrl },
+      "update",
+      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: contentOnlyUploadUrl },
+      "publish",
+      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+    ).ok,
+    false
+  );
+
+  // 같은 S3 객체라도 발급 시각·서명이 다른 프리사인드 URL 쌍은 동일 스토리지 파일로 식별한다.
+  assert.equal(
+    isSameProjectStorageAssetUrl(
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/thumb.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261130T090000Z&X-Amz-Signature=sigA",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/thumb.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261130T092500Z&X-Amz-Signature=sigB"
+    ),
+    true
+  );
+  assert.equal(
+    isSameProjectStorageAssetUrl(
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/thumb.png?X-Amz-Signature=sigA",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/other.png?X-Amz-Signature=sigA"
+    ),
+    false
+  );
+  assert.equal(
+    isSameProjectStorageAssetUrl(
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/preview.png?uploaded=900&X-Amz-Signature=sigA",
+      "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/preview.png?uploaded=903&X-Amz-Signature=sigB"
+    ),
+    false
+  );
 
   for (const badPayload of [
     { ...validBase, thumbnail: "blob:https://campuspolio.example/abc-123" },

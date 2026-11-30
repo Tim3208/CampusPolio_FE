@@ -671,10 +671,14 @@ export const DeletePendingDuplicateClickDedup: Story = {
       expect(getEditorRequests().filter(({ method }) => method === "DELETE")).toHaveLength(1),
     );
     await expect(deleteButton).toBeDisabled();
+    await expect(canvas.getByRole("button", { name: "수정 저장" })).toBeDisabled();
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toBeDisabled();
     await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
     await waitFor(() =>
       expect(canvas.queryByText(editorProjectFiles[0].originalName)).not.toBeInTheDocument(),
     );
+    await expect(canvas.getByRole("button", { name: "수정 저장" })).toBeEnabled();
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toBeEnabled();
     await expect(getEditorRequests().filter(({ method }) => method === "DELETE")).toHaveLength(1);
   },
 };
@@ -751,6 +755,7 @@ export const UploadPendingKnownLimitation: Story = {
     await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("대기.png"));
     await waitFor(() => expect(getEditorRequests()).toHaveLength(2));
     await expect(editor).toHaveAttribute("contenteditable", "false");
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toBeDisabled();
     for (const name of ["제목 삽입", "굵게", "기울임", "목록 삽입", "링크 삽입", "이미지 삽입", "파일 선택", "대표 이미지 파일 업로드", "등록하기", "임시 저장"]) {
       await expect(canvas.getByRole("button", { name })).toBeDisabled();
     }

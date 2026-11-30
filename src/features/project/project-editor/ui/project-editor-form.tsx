@@ -32,6 +32,7 @@ import {
   getProject,
   getProjectFiles,
   isProjectOwner,
+  isSameProjectStorageAssetUrl,
   MAX_PROJECT_CONTENT_LENGTH,
   MAX_PROJECT_DESCRIPTION_LENGTH,
   MAX_PROJECT_TAG_COUNT,
@@ -436,6 +437,10 @@ export function ProjectEditorForm({
 
     return urls;
   });
+  const [nonThumbnailEphemeralUrls, setNonThumbnailEphemeralUrls] = useState<
+    string[]
+  >([]);
+  const thumbnailEditSeqRef = useRef(0);
   const [isUploading, setIsUploading] = useState(false);
   const [deletingFileIds, setDeletingFileIds] = useState<number[]>([]);
   const deletingFileIdSetRef = useRef<Set<number>>(new Set());
@@ -449,6 +454,7 @@ export function ProjectEditorForm({
 
   const years = getProductionYears();
   const isSaving = savingAction !== null;
+  const isDeletingAnyFile = deletingFileIds.length > 0;
   const isFilesLoading = filesLoadState === "loading";
   const effectiveDescription = hasCustomDescription
     ? description
@@ -457,17 +463,30 @@ export function ProjectEditorForm({
     () => new Set(ephemeralUrls.filter(Boolean)),
     [ephemeralUrls],
   );
+  const knownNonThumbnailEphemeralUrlSet = useMemo(
+    () => new Set(nonThumbnailEphemeralUrls.filter(Boolean)),
+    [nonThumbnailEphemeralUrls],
+  );
   const originIssue = useMemo(
     () =>
       findUnrestorableProjectOriginIssue({
         content,
         description: effectiveDescription,
         knownEphemeralUrls: knownEphemeralUrlSet,
+        knownNonThumbnailEphemeralUrls: knownNonThumbnailEphemeralUrlSet,
         tags,
         thumbnail,
         title,
       }),
-    [content, effectiveDescription, knownEphemeralUrlSet, tags, thumbnail, title],
+    [
+      content,
+      effectiveDescription,
+      knownEphemeralUrlSet,
+      knownNonThumbnailEphemeralUrlSet,
+      tags,
+      thumbnail,
+      title,
+    ],
   );
 
   /**
@@ -487,6 +506,29 @@ export function ProjectEditorForm({
     draftProjectIdRef.current = nextProjectId;
     setDraftProjectId(nextProjectId);
   }
+
+  /**
+   * 비-대표 이미지(`CONTENT_IMAGE` 등) 업로드로 발급된 임시 URL을 별도 추적해
+   * 대표 이미지 입력란에 잘못 붙여넣는 경우를 차단한다.
+   * @param urls 추가할 비-대표 이미지 임시 URL 배열
+   */
+  const registerNonThumbnailEphemeralUrls = useCallback((urls: string[]) => {
+    const valid = urls.map((url) => url.trim()).filter(Boolean);
+
+    if (valid.length === 0) {
+      return;
+    }
+
+    setNonThumbnailEphemeralUrls((current) => {
+      const merged = new Set(current);
+
+      for (const item of valid) {
+        merged.add(item);
+      }
+
+      return Array.from(merged);
+    });
+  }, []);
 
   /**
    * 임시 미리보기 URL을 추적 집합에 등록해 저장 payload 유입을 차단한다.
@@ -813,10 +855,16 @@ export function ProjectEditorForm({
   const writeValidationOptions = useMemo(
     () => ({
       knownEphemeralUrls: knownEphemeralUrlSet,
+      knownNonThumbnailEphemeralUrls: knownNonThumbnailEphemeralUrlSet,
       preservedOriginalThumbnail:
         mode === "edit" ? originalThumbnail : undefined,
     }),
-    [knownEphemeralUrlSet, mode, originalThumbnail],
+    [
+      knownEphemeralUrlSet,
+      knownNonThumbnailEphemeralUrlSet,
+      mode,
+      originalThumbnail,
+    ],
   );
 
   /**
@@ -935,11 +983,13 @@ export function ProjectEditorForm({
     if (
       nextFiles.length === 0 ||
       busyActionRef.current ||
+      deletingFileIdSetRef.current.size > 0 ||
       filesLoadStateRef.current === "loading"
     ) {
       return;
     }
 
+    const thumbnailEditSeqAtStart = thumbnailEditSeqRef.current;
     busyActionRef.current = true;
     setIsUploading(true);
     setNotice("");
@@ -981,10 +1031,15 @@ export function ProjectEditorForm({
 
         if (purpose === "THUMBNAIL") {
           setThumbnailPreviewAsset(asset);
-          setThumbnail(upload.fileUrl);
-          setFieldFeedback((current) =>
-            current?.field === "thumbnail" ? null : current,
-          );
+          // 업로드 대기 중 사용자가 대표 이미지 주소를 직접 수정하지 않은 경우에만 자동 반영한다.
+          if (thumbnailEditSeqRef.current === thumbnailEditSeqAtStart) {
+            setThumbnail(upload.fileUrl);
+            setFieldFeedback((current) =>
+              current?.field === "thumbnail" ? null : current,
+            );
+          }
+        } else {
+          registerNonThumbnailEphemeralUrls([upload.fileUrl]);
         }
 
         uploadedCount += 1;
@@ -1080,6 +1135,8 @@ export function ProjectEditorForm({
       busyActionRef.current ||
       isUploading ||
       isSaving ||
+      isDeletingAnyFile ||
+      deletingFileIdSetRef.current.size > 0 ||
       filesLoadStateRef.current === "loading"
     ) {
       return;
@@ -1121,7 +1178,9 @@ export function ProjectEditorForm({
       );
       if (asset.previewUrl) {
         setThumbnail((currentThumbnail) =>
-          currentThumbnail === asset.previewUrl ? "" : currentThumbnail,
+          isSameProjectStorageAssetUrl(currentThumbnail, asset.previewUrl)
+            ? ""
+            : currentThumbnail,
         );
       }
       setNotice(`${asset.name} 파일을 삭제했습니다.`);
@@ -1194,7 +1253,12 @@ export function ProjectEditorForm({
    * @param actionLabel 진행 중인 저장 동작 구분
    */
   async function executeFullSave(actionLabel: "draft" | "save") {
-    if (busyActionRef.current || isSaving || isUploading) {
+    if (
+      busyActionRef.current ||
+      isSaving ||
+      isUploading ||
+      deletingFileIdSetRef.current.size > 0
+    ) {
       return;
     }
 
@@ -1238,7 +1302,12 @@ export function ProjectEditorForm({
   async function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (busyActionRef.current || isSaving || isUploading) {
+    if (
+      busyActionRef.current ||
+      isSaving ||
+      isUploading ||
+      deletingFileIdSetRef.current.size > 0
+    ) {
       return;
     }
 
@@ -1499,7 +1568,7 @@ export function ProjectEditorForm({
               </p>
               <p className="mt-1">
                 {originIssue === "thumbnail-ephemeral"
-                  ? "대표 이미지 주소에 브라우저 임시 주소(blob/data)가 포함되어 있어 저장할 수 없습니다. 대표 이미지 파일을 업로드하거나 유효한 이미지 주소를 지정해주세요."
+                  ? "대표 이미지 주소에 브라우저 임시 주소(blob/data) 또는 본문·첨부용으로 업로드한 임시 파일 주소가 포함되어 있어 저장할 수 없습니다. 대표 이미지 파일 업로드를 사용하거나 유효한 이미지 주소를 지정해주세요."
                   : originIssue === "description-ephemeral"
                     ? "프로젝트 요약 설명에 만료되는 임시 파일 URL이 포함되어 있어 데이터 손실 방지를 위해 전체 저장을 중단합니다."
                     : originIssue === "title-ephemeral" || originIssue === "tags-ephemeral"
@@ -1599,7 +1668,14 @@ export function ProjectEditorForm({
                   <input
                     id="project-thumbnail"
                     value={thumbnail}
+                    disabled={
+                      isUploading ||
+                      isSaving ||
+                      isFilesLoading ||
+                      isDeletingAnyFile
+                    }
                     onChange={(event) => {
+                      thumbnailEditSeqRef.current += 1;
                       setThumbnail(event.target.value);
                       if (fieldFeedback?.field === "thumbnail") {
                         setFieldFeedback(null);
@@ -1609,11 +1685,16 @@ export function ProjectEditorForm({
                       fieldFeedback?.field === "thumbnail" || undefined
                     }
                     placeholder="대표 이미지 파일을 업로드하거나 이미지 URL을 입력하세요 (초안 저장은 비워둘 수 있음)"
-                    className="h-12 min-w-0 flex-1 border border-slate-400 bg-white px-3 text-sm font-medium text-slate-950 outline-none transition placeholder:text-slate-500 focus:border-main-10 focus:ring-2 focus:ring-main-20"
+                    className="h-12 min-w-0 flex-1 border border-slate-400 bg-white px-3 text-sm font-medium text-slate-950 outline-none transition placeholder:text-slate-500 focus:border-main-10 focus:ring-2 focus:ring-main-20 disabled:bg-slate-50 disabled:text-slate-500"
                   />
                   <button
                     type="button"
-                    disabled={isUploading || isSaving || isFilesLoading}
+                    disabled={
+                      isUploading ||
+                      isSaving ||
+                      isFilesLoading ||
+                      isDeletingAnyFile
+                    }
                     onClick={() => thumbnailInputRef.current?.click()}
                     className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 text-sm font-bold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
                   >
@@ -1662,7 +1743,7 @@ export function ProjectEditorForm({
                   ref={richEditorRef}
                   id="project-content"
                   value={content}
-                  disabled={isUploading || isFilesLoading}
+                  disabled={isUploading || isFilesLoading || isDeletingAnyFile}
                   onChange={(nextContent) => {
                     setContent(nextContent);
                     if (fieldFeedback?.field === "content") {
@@ -1773,24 +1854,31 @@ export function ProjectEditorForm({
             </h2>
 
             <div className="grid gap-6 md:grid-cols-[1fr_1fr]">
-              <div
-                onDragOver={handleDragOver}
-                onDrop={handleDrop}
-                aria-disabled={isUploading || isSaving || isFilesLoading}
-                className="flex min-h-60 flex-col items-center justify-center border-2 border-dashed border-slate-200 bg-white px-6 text-center transition hover:border-main-20"
-              >
-                <input
-                  ref={assetInputRef}
-                  type="file"
-                  multiple
-                  accept={imageAcceptValue}
-                  className="hidden"
-                  onChange={handleAssetInputChange}
-                />
-                <button
-                  type="button"
-                  onClick={() => assetInputRef.current?.click()}
-                  disabled={isUploading || isSaving || isFilesLoading}
+                <div
+                  onDragOver={handleDragOver}
+                  onDrop={handleDrop}
+                  aria-disabled={
+                    isUploading || isSaving || isFilesLoading || isDeletingAnyFile
+                  }
+                  className="flex min-h-60 flex-col items-center justify-center border-2 border-dashed border-slate-200 bg-white px-6 text-center transition hover:border-main-20"
+                >
+                  <input
+                    ref={assetInputRef}
+                    type="file"
+                    multiple
+                    accept={imageAcceptValue}
+                    className="hidden"
+                    onChange={handleAssetInputChange}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => assetInputRef.current?.click()}
+                    disabled={
+                      isUploading ||
+                      isSaving ||
+                      isFilesLoading ||
+                      isDeletingAnyFile
+                    }
                   className="mb-6 inline-flex size-16 items-center justify-center rounded-lg bg-main-21 text-main-10 disabled:opacity-50"
                 >
                   <UploadCloud className="size-7" aria-hidden="true" />
@@ -2073,7 +2161,7 @@ export function ProjectEditorForm({
               {mode === "create" ? (
                 <button
                   type="button"
-                  disabled={isSaving || isUploading}
+                  disabled={isSaving || isUploading || isDeletingAnyFile}
                   onClick={() => void handleDraftSave()}
                   className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-slate-200 px-4 text-base font-bold text-slate-800 transition hover:bg-slate-300 disabled:opacity-50"
                 >
@@ -2084,7 +2172,7 @@ export function ProjectEditorForm({
 
               <button
                 type="submit"
-                disabled={isSaving || isUploading}
+                disabled={isSaving || isUploading || isDeletingAnyFile}
                 className="inline-flex h-14 w-full items-center justify-center gap-2 rounded-lg bg-main-10 px-4 text-base font-bold text-white shadow-sm transition hover:bg-main-11 disabled:opacity-50"
               >
                 {mode === "edit" ? (
