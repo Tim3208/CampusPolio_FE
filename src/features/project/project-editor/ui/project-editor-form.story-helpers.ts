@@ -179,7 +179,8 @@ export const editorHandlers = [
         success: true,
         data: {
           ...editorProject,
-          content: "기존 본문 ![내부 임시 파일](https://files.campuspolio.example/opaque-preview/909)",
+          content:
+            "기존 본문 ![본문 이미지](https://campuspolio-storage-2026.s3.ap-northeast-2.amazonaws.com/projects/42/content-909.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=sig909)",
           files: [],
         },
       });
@@ -224,8 +225,9 @@ export const editorHandlers = [
         data: [
           {
             fileId: 909,
-            originalName: "내부임시.png",
-            fileUrl: "https://files.campuspolio.example/opaque-preview/909",
+            originalName: "본문이미지.png",
+            fileUrl:
+              "https://campuspolio-storage-2026.s3.ap-northeast-2.amazonaws.com/projects/42/content-909.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=sig909",
             contentType: "image/png",
             fileSize: 102400,
           },

@@ -712,8 +712,8 @@ export const DeleteNotFoundReloadPreservesInput: Story = {
 };
 
 export const InlineImageKnownLimitation: Story = {
-  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 본문 이미지 업로드(?purpose=CONTENT_IMAGE) 완료 후 반환된 S3 프리사인드 fileUrl이 편집기 본문에 ![파일명](fileUrl) 형태로 자동 삽입되고 PATCH 본문에 포함되는지 검증한다." } } },
-  /** 본문 이미지 업로드 후 반환된 프리사인드 fileUrl이 본문에 자동 삽입되어 PATCH에 포함되는지 검증한다. */
+  parameters: { docs: { description: { story: "legacy 스토리 ID 유지. 본문 이미지 업로드(?purpose=CONTENT_IMAGE) 완료 후 대괄호 포함 파일명이 안전한 alt 텍스트로 자동 삽입되고 PATCH에 포함되며, 해당 파일을 삭제하면 본문 DOM과 후속 PATCH에서도 자동 제거되는지 검증한다." } } },
+  /** 본문 이미지 업로드 자동 삽입, 대괄호 파일명 alt 정리, 삭제 시 본문 참조 정리까지 검증한다. */
   async play({ canvasElement }) {
     if (isEditorDocsEmbed(canvasElement)) return;
     const canvas = within(canvasElement);
@@ -721,10 +721,15 @@ export const InlineImageKnownLimitation: Story = {
     await userEvent.click(editor);
     await userEvent.type(editor, "프로젝트 설명입니다.");
     await userEvent.click(canvas.getByRole("button", { name: "이미지 삽입" }));
-    await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("본문첨부.png"));
-    await waitFor(() => expect(canvas.getByText("본문첨부.png")).toBeVisible());
-    const expectedInlineUrl = `${ephemeralSignedPreviewUrl}&uploaded=900&name=${encodeURIComponent("본문첨부.png")}`;
-    await waitFor(() => expect(within(editor).getByRole("img", { name: "본문첨부.png" })).toHaveAttribute("src", expectedInlineUrl));
+    await userEvent.upload(getEditorFileInput(canvasElement, "inline"), createEditorPngFile("결과[최종].png"));
+    await waitFor(() => expect(canvas.getByText("결과[최종].png")).toBeVisible());
+    const expectedInlineUrl = `${ephemeralSignedPreviewUrl}&uploaded=900&name=${encodeURIComponent("결과[최종].png")}`;
+    await waitFor(() =>
+      expect(within(editor).getByRole("img", { name: "결과최종.png" })).toHaveAttribute(
+        "src",
+        expectedInlineUrl,
+      ),
+    );
     await userEvent.type(canvas.getByLabelText("프로젝트 제목"), "본문 프리사인드 이미지 저장");
     await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
     await expectSavedRequests([
@@ -739,7 +744,19 @@ export const InlineImageKnownLimitation: Story = {
       thumbnail: "",
       tags: [],
     });
-    await expect(String(savedBody.content)).toContain(`![본문첨부.png](${expectedInlineUrl})`);
+    await expect(String(savedBody.content)).toContain(`![결과최종.png](${expectedInlineUrl})`);
+
+    // 삽입된 이미지를 파일 목록에서 삭제하면 본문 에디터와 후속 PATCH에서도 참조가 제거된다.
+    await userEvent.click(canvas.getByRole("button", { name: "결과[최종].png (#900) 제거" }));
+    await waitFor(() => expect(canvas.queryByText("결과[최종].png")).not.toBeInTheDocument());
+    await waitFor(() => expect(within(editor).queryByRole("img")).not.toBeInTheDocument());
+    await userEvent.click(canvas.getByRole("button", { name: "임시 저장" }));
+    await waitFor(() =>
+      expect(getEditorRequests().filter(({ method }) => method === "PATCH")).toHaveLength(2),
+    );
+    const bodyAfterDelete = getEditorRequests().at(-1)?.body as Record<string, unknown>;
+    await expect(String(bodyAfterDelete.content)).not.toContain(expectedInlineUrl);
+    await expect(String(bodyAfterDelete.content)).toContain("프로젝트 설명입니다.");
   },
 };
 
@@ -883,7 +900,7 @@ export const EditFilesUnverifiedSaveDeferredUntilReload: Story = {
 
     // 재조회 성공 후 파일 목록이 복구되면 기존 입력을 유지한 채 정상 PATCH 저장이 진행된다.
     await userEvent.click(canvas.getByRole("button", { name: "파일 목록 다시 불러오기" }));
-    await waitFor(() => expect(canvas.getByText("내부임시.png")).toBeVisible());
+    await waitFor(() => expect(canvas.getByText("본문이미지.png")).toBeVisible());
 
     await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
     await waitFor(() =>
@@ -891,7 +908,8 @@ export const EditFilesUnverifiedSaveDeferredUntilReload: Story = {
     );
     await expect(getEditorRequests().at(-1)?.body).toMatchObject({
       title: "파일 목록 확인 전 입력 보존 제목",
-      content: "기존 본문 ![내부 임시 파일](https://files.campuspolio.example/opaque-preview/909)",
+      content:
+        "기존 본문 ![본문 이미지](https://campuspolio-storage-2026.s3.ap-northeast-2.amazonaws.com/projects/42/content-909.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=1800&X-Amz-Signature=sig909)",
     });
   },
 };

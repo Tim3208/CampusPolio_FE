@@ -31,6 +31,7 @@ export {
   MAX_PROJECT_TITLE_LENGTH,
   MIN_PROJECT_PUBLISH_CONTENT_LENGTH,
   normalizeProjectTag,
+  removeProjectAssetReferencesFromMarkdown,
   serializeProjectWritePayload,
   validateProjectUploadImageFile,
   validateProjectWritePayload,

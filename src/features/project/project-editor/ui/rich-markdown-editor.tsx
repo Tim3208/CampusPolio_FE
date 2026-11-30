@@ -31,8 +31,17 @@ type RichMarkdownEditorProps = {
 };
 
 export type RichMarkdownEditorHandle = {
-  insertImage: (fileName: string, fileUrl: string) => void;
+  insertImage: (fileName: string, fileUrl: string) => boolean;
 };
+
+/**
+ * Markdown 이미지 대체 텍스트(`![alt](url)`) 구문을 깨뜨리는 대괄호·줄바꿈을 안전하게 정리한다.
+ * @param value 원본 파일명 또는 대체 텍스트
+ * @returns Markdown 구문에 안전한 대체 텍스트
+ */
+function sanitizeMarkdownImageAlt(value: string) {
+  return value.replace(/[\r\n]+/g, " ").replace(/[\[\]]/g, "").trim();
+}
 
 /**
  * HTML 텍스트 및 속성 값에 안전하게 삽입되도록 특수문자를 이스케이프한다.
@@ -178,7 +187,8 @@ function inlineNodeToMarkdown(
   }
 
   if (tagName === "img") {
-    return `![${node.getAttribute("alt") ?? ""}](${node.getAttribute("src") ?? ""})`;
+    const safeAlt = sanitizeMarkdownImageAlt(node.getAttribute("alt") ?? "");
+    return `![${safeAlt}](${node.getAttribute("src") ?? ""})`;
   }
 
   const childMarkdown = Array.from(node.childNodes)
@@ -623,20 +633,23 @@ export const RichMarkdownEditor = forwardRef<
    * 외부에서 업로드한 이미지 URL을 현재 커서 위치에 삽입한다.
    * @param fileName 이미지 파일 이름
    * @param fileUrl 이미지 URL
+   * @returns 실제 편집기 본문에 이미지가 삽입되었으면 true
    */
-  function insertImage(fileName: string, fileUrl: string) {
-    if (disabled) {
-      return;
+  function insertImage(fileName: string, fileUrl: string): boolean {
+    if (disabled || !fileUrl.trim()) {
+      return false;
     }
+
+    const safeAlt = sanitizeMarkdownImageAlt(fileName) || "프로젝트 이미지";
 
     if (isRawMode) {
       const textarea = rawTextareaRef.current;
-      const snippet = `![${fileName}](${fileUrl})`;
+      const snippet = `![${safeAlt}](${fileUrl})`;
 
       if (!textarea) {
         const appended = value ? `${value}\n${snippet}` : snippet;
         onChange(appended);
-        return;
+        return true;
       }
 
       const domValue = textarea.value;
@@ -650,11 +663,11 @@ export const RichMarkdownEditor = forwardRef<
           start + snippet.length,
         ),
       );
-      return;
+      return true;
     }
 
     const editor = editorRef.current;
-    if (!editor?.isContentEditable) return;
+    if (!editor?.isContentEditable) return false;
     editor.focus();
     const savedRange = lastSelectionRef.current;
     const range =
@@ -674,8 +687,12 @@ export const RichMarkdownEditor = forwardRef<
       (candidate) => !existingImages.has(candidate),
     );
 
-    image?.setAttribute("alt", fileName);
-    image?.classList.add(
+    if (!image) {
+      return false;
+    }
+
+    image.setAttribute("alt", safeAlt);
+    image.classList.add(
       "my-3",
       "max-h-80",
       "max-w-full",
@@ -685,6 +702,7 @@ export const RichMarkdownEditor = forwardRef<
       "object-contain",
     );
     commitEditorChange();
+    return true;
   }
 
   useImperativeHandle(ref, () => ({ insertImage }));

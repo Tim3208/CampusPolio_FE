@@ -121,10 +121,12 @@ const {
   getServerAccessTokenHeaders,
 } = await import("../../src/shared/api/index.ts");
 const {
+  findUnrestorableProjectOriginIssue,
   isProjectOwner,
   MAX_PROJECT_FILE_SIZE_BYTES,
   MAX_PROJECT_SEARCH_PAGE,
   publishProject,
+  removeProjectAssetReferencesFromMarkdown,
   searchProjects,
   updateProject,
   containsEphemeralProjectAssetReference,
@@ -468,14 +470,12 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
   for (const allowedThumbnail of [signedUrl, longPresignedThumbnailUrl]) {
     const thumbUpdate = validateProjectWritePayload(
       { ...validBase, thumbnail: allowedThumbnail },
-      "update",
-      { knownEphemeralUrls: knownSet }
+      "update"
     );
     assert.equal(thumbUpdate.ok, true);
     const thumbPublish = validateProjectWritePayload(
       { ...validBase, thumbnail: allowedThumbnail },
-      "publish",
-      { knownEphemeralUrls: knownSet }
+      "publish"
     );
     assert.equal(thumbPublish.ok, true);
     if (thumbPublish.ok) {
@@ -491,7 +491,7 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     validateProjectWritePayload(
       { ...validBase, thumbnail: contentOnlyUploadUrl },
       "update",
-      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+      { knownNonThumbnailEphemeralUrls: nonThumbSet }
     ).ok,
     false
   );
@@ -499,7 +499,7 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     validateProjectWritePayload(
       { ...validBase, thumbnail: contentOnlyUploadUrl },
       "publish",
-      { knownEphemeralUrls: knownSet, knownNonThumbnailEphemeralUrls: nonThumbSet }
+      { knownNonThumbnailEphemeralUrls: nonThumbSet }
     ).ok,
     false
   );
@@ -527,6 +527,83 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     false
   );
 
+  // 파일 삭제 시 본문 Markdown과 HTML `<img>`에서 동일 스토리지 객체 참조만 제거하고 나머지 내용·이미지는 보존한다.
+  const keptS3ImageUrl =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/keep.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=keepSig";
+  const deletedS3ImageSigA =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete-me.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigOld";
+  const deletedS3ImageSigB =
+    "https://bucket.s3.ap-northeast-2.amazonaws.com/projects/4808/delete-me.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=sigNew";
+  const markdownBeforeDelete = [
+    "# 프로젝트 소개",
+    "",
+    `![삭제 대상](${deletedS3ImageSigA})`,
+    "",
+    `![유지 대상](${keptS3ImageUrl})`,
+    "",
+    `<img src="${deletedS3ImageSigA}" alt="HTML 삭제 대상" />`,
+    "",
+    "마무리 설명입니다.",
+  ].join("\n");
+  const cleanedAfterDelete = removeProjectAssetReferencesFromMarkdown(
+    markdownBeforeDelete,
+    deletedS3ImageSigB
+  );
+  assert.equal(cleanedAfterDelete.includes("delete-me.png"), false);
+  assert.equal(cleanedAfterDelete.includes(`![유지 대상](${keptS3ImageUrl})`), true);
+  assert.equal(cleanedAfterDelete.includes("마무리 설명입니다."), true);
+
+  // 이미 삭제된 파일 URL을 본문이나 대표 이미지에 수동 재유입하면 경고 감지와 저장·발행 차단이 모두 동작한다.
+  const deletedSet = new Set([deletedS3ImageSigB]);
+  assert.equal(
+    findUnrestorableProjectOriginIssue({
+      ...validBase,
+      content: `본문에 재유입 ![삭제됨](${deletedS3ImageSigA})`,
+      deletedAssetUrls: deletedSet,
+    }),
+    "content-deleted-asset"
+  );
+  assert.equal(
+    findUnrestorableProjectOriginIssue({
+      ...validBase,
+      thumbnail: deletedS3ImageSigA,
+      deletedAssetUrls: deletedSet,
+    }),
+    "thumbnail-deleted-asset"
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, content: `본문에 재유입 ![삭제됨](${deletedS3ImageSigA}) 충분히 긴 본문입니다.` },
+      "update",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, content: `본문에 재유입 ![삭제됨](${deletedS3ImageSigA}) 충분히 긴 본문입니다.` },
+      "publish",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: deletedS3ImageSigA },
+      "update",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+  assert.equal(
+    validateProjectWritePayload(
+      { ...validBase, thumbnail: deletedS3ImageSigA },
+      "publish",
+      { deletedAssetUrls: deletedSet }
+    ).ok,
+    false
+  );
+
   // 본문(`content`) Markdown에 백엔드가 반환한 S3 프리사인드 이미지 URL을 그대로 넣어 저장·발행할 수 있다.
   const presignedMarkdownContent = [
     "# 프로젝트 소개",
@@ -537,14 +614,12 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
   ].join("\n");
   const contentPresignedUpdate = validateProjectWritePayload(
     { ...validBase, content: presignedMarkdownContent },
-    "update",
-    { knownEphemeralUrls: knownSet }
+    "update"
   );
   assert.equal(contentPresignedUpdate.ok, true);
   const contentPresignedPublish = validateProjectWritePayload(
     { ...validBase, content: presignedMarkdownContent },
-    "publish",
-    { knownEphemeralUrls: knownSet }
+    "publish"
   );
   assert.equal(contentPresignedPublish.ok, true);
   if (contentPresignedPublish.ok) {
@@ -562,14 +637,8 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     { ...validBase, title: "제목 data:image/png;base64,iVBORw0KGgo=" },
     { ...validBase, tags: ["blob:null/1"] },
   ]) {
-    assert.equal(
-      validateProjectWritePayload(badPayload, "update", { knownEphemeralUrls: knownSet }).ok,
-      false
-    );
-    assert.equal(
-      validateProjectWritePayload(badPayload, "publish", { knownEphemeralUrls: knownSet }).ok,
-      false
-    );
+    assert.equal(validateProjectWritePayload(badPayload, "update").ok, false);
+    assert.equal(validateProjectWritePayload(badPayload, "publish").ok, false);
   }
 
   // 보조 유틸 `containsEphemeralProjectAssetReference`의 서명 URL 정밀 탐지·오탐 방지 회귀 검증을 유지한다.
@@ -602,14 +671,12 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
   assert.equal(containsEphemeralProjectAssetReference(benignPlainDescription, knownSet), false);
   const benignUpdateOk = validateProjectWritePayload(
     { ...validBase, description: benignPlainDescription, content: benignDocContent },
-    "update",
-    { knownEphemeralUrls: knownSet }
+    "update"
   );
   assert.equal(benignUpdateOk.ok, true);
   const benignOk = validateProjectWritePayload(
     { ...validBase, description: benignPlainDescription, content: benignDocContent },
-    "publish",
-    { knownEphemeralUrls: knownSet }
+    "publish"
   );
   assert.equal(benignOk.ok, true);
   if (benignOk.ok) {
@@ -623,21 +690,11 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     "![임시](data:image/png;base64,iVBORw0KGgo=)",
   ]) {
     await assert.rejects(
-      () =>
-        updateProject(
-          77,
-          { ...validBase, content: blockedContent },
-          { knownEphemeralUrls: knownSet }
-        ),
+      () => updateProject(77, { ...validBase, content: blockedContent }),
       (error: unknown) => error instanceof ApiError && error.status === 400
     );
     await assert.rejects(
-      () =>
-        publishProject(
-          77,
-          { ...validBase, content: blockedContent },
-          { knownEphemeralUrls: knownSet }
-        ),
+      () => publishProject(77, { ...validBase, content: blockedContent }),
       (error: unknown) => error instanceof ApiError && error.status === 400
     );
   }
@@ -648,30 +705,30 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
         status: 200,
         headers: { "content-type": "application/json" },
       });
-    const splitUrlsPatchOk = await updateProject(
-      77,
-      { ...validBase, description: benignPlainDescription, content: benignDocContent },
-      { knownEphemeralUrls: knownSet }
-    );
+    const splitUrlsPatchOk = await updateProject(77, {
+      ...validBase,
+      description: benignPlainDescription,
+      content: benignDocContent,
+    });
     assert.equal(splitUrlsPatchOk.projectId, 77);
-    const splitUrlsPublishOk = await publishProject(
-      77,
-      { ...validBase, description: benignPlainDescription, content: benignDocContent },
-      { knownEphemeralUrls: knownSet }
-    );
+    const splitUrlsPublishOk = await publishProject(77, {
+      ...validBase,
+      description: benignPlainDescription,
+      content: benignDocContent,
+    });
     assert.equal(splitUrlsPublishOk.success, true);
 
-    const presignedContentPatchOk = await updateProject(
-      77,
-      { ...validBase, content: presignedMarkdownContent, thumbnail: longPresignedThumbnailUrl },
-      { knownEphemeralUrls: knownSet }
-    );
+    const presignedContentPatchOk = await updateProject(77, {
+      ...validBase,
+      content: presignedMarkdownContent,
+      thumbnail: longPresignedThumbnailUrl,
+    });
     assert.equal(presignedContentPatchOk.projectId, 77);
-    const presignedContentPublishOk = await publishProject(
-      77,
-      { ...validBase, content: presignedMarkdownContent, thumbnail: longPresignedThumbnailUrl },
-      { knownEphemeralUrls: knownSet }
-    );
+    const presignedContentPublishOk = await publishProject(77, {
+      ...validBase,
+      content: presignedMarkdownContent,
+      thumbnail: longPresignedThumbnailUrl,
+    });
     assert.equal(presignedContentPublishOk.success, true);
   } finally {
     globalThis.fetch = originalFetchForBoundary;
