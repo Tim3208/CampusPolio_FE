@@ -80,13 +80,22 @@ export const TaskListNames: Story = {
 };
 export const LongContent: Story = {
   args: { content: longMarkdown },
-  /** 넓은 GFM 표와 코드가 내부 스크롤 영역에 표시되는지 확인한다. */
+  /** 넓은 GFM 표와 코드가 키보드 포커스 가능한 내부 스크롤 영역에 표시되는지 확인한다. */
   async play({ canvasElement }) {
     const canvas = within(canvasElement);
     await expect(canvas.getByRole("table")).toBeVisible();
     await expect(canvas.getByRole("link")).toHaveAttribute("href", "https://example.invalid/project");
-    await expect(canvasElement.querySelector(".campus-markdown-table")).toHaveStyle({ overflowX: "auto" });
-    await expect(canvasElement.querySelector("pre")).toHaveStyle({ overflowX: "auto" });
+    const tableRegion = canvas.getByRole("region", { name: "표 영역" });
+    const codeRegion = canvas.getByRole("region", { name: "코드 영역" });
+    await expect(tableRegion).toHaveStyle({ overflowX: "auto" });
+    await expect(codeRegion).toHaveStyle({ overflowX: "auto" });
+    await expect(tableRegion).toHaveAttribute("tabindex", "0");
+    await expect(codeRegion).toHaveAttribute("tabindex", "0");
+    tableRegion.focus();
+    await expect(tableRegion).toHaveFocus();
+    codeRegion.focus();
+    await expect(codeRegion).toHaveFocus();
+    codeRegion.blur();
   },
 };
 export const NormalImage: Story = {

@@ -66,11 +66,21 @@ export const WithoutOwner: Story = { args: { project: { ...detailProject, users:
 export const WithoutMembers: Story = { args: { project: { ...detailProject, users: [detailProject.users[0]] } } };
 export const LongContent: Story = {
   args: { project: longDetailProject },
-  parameters: { a11y: { test: "todo" }, docs: { description: { story: "긴 제목·첨부명·표·코드. 표와 코드는 내부 스크롤이어야 하며 전체 문서 넘침을 숨기지 않습니다. 접근성 미완료(todo): 실제 error 검사에서 .campus-markdown-table과 pre의 scrollable-region-focusable 위반을 확인했습니다. 기존 MarkdownViewer의 키보드 접근 문제이며 제품 수정은 이 스토리 작업 소유 범위 밖입니다. 동작 통과와 접근성 미완료를 구분합니다." } } },
-  /** 실제 넘치는 표와 코드의 내부 스크롤 및 문서 폭을 확인한다. */
+  parameters: { docs: { description: { story: "긴 제목·첨부명·표·코드. 표와 코드는 키보드 포커스 가능한 내부 스크롤 영역으로 제공하며 전체 문서 넘침을 숨기지 않습니다." } } },
+  /** 실제 넘치는 표와 코드의 키보드 포커스·내부 스크롤 및 문서 폭을 확인한다. */
   play: async ({ canvasElement }) => {
-    const table = canvasElement.querySelector<HTMLElement>(".campus-markdown-table")!;
-    const code = canvasElement.querySelector<HTMLElement>("pre")!;
+    const canvas = within(canvasElement);
+    const table = canvas.getByRole("region", { name: "표 영역" });
+    const code = canvas.getByRole("region", { name: "코드 영역" });
+    await expect(table).toHaveAttribute("tabindex", "0");
+    await expect(code).toHaveAttribute("tabindex", "0");
+    const backLink = canvas.getByRole("link", { name: "프로젝트 모음으로" });
+    backLink.focus();
+    await userEvent.tab();
+    await expect(table).toHaveFocus();
+    await userEvent.tab();
+    await expect(code).toHaveFocus();
+    code.blur();
     await expect(table.scrollWidth).toBeGreaterThan(table.clientWidth);
     await expect(code.scrollWidth).toBeGreaterThan(code.clientWidth);
     table.scrollLeft = 100;
