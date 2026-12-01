@@ -1,6 +1,6 @@
 # JWT Access Token 자동 재발급 및 401 오류 코드 세분화 설계·구현 기록
 
-작성일 2026-12-01 · 브랜치 `feat/auth-token-refresh` · 상태 **로컬 구현·자동화/Storybook 검증 완료 (실서버 통합 확인 대기)**
+작성일 2026-12-01 (갱신 2026-12-02) · PR `#41` (`main` 병합 완료) · 상태 **로컬 자동화/Storybook·실서버 스모크·로그인 쿠키 저장 및 만료 시 로그인 복귀 확인 완료 (무중단 Refresh 200 Network 확인 1건 잔여)**
 
 공통 규칙은 [AGENTS.md](../../AGENTS.md), 실행 및 검증 명령은 [README.md](../../README.md), 백엔드 명세는 [api.md](../../api.md)를 따른다. 본 문서는 백엔드로부터 전달받은 JWT 인증 401 세분화(`AUTH_REQUIRED`, `ACCESS_TOKEN_EXPIRED`, `ACCESS_TOKEN_INVALID`) 및 `POST /api/auth/refresh` 자동 재발급 요구사항에 맞춘 프론트엔드 설계와 검증 기준을 정리한다.
 
@@ -177,12 +177,16 @@ Mock·단위·Storybook 환경 검증과 실제 백엔드 서버(`Set-Cookie`) �
 
 ### 4-2. 실서버 통합 확인 체크리스트 (Mock/단위 검증과 별도)
 
-로컬 자동화 및 MSW/내장 Mock 테스트는 클라이언트 상태 전이와 HTTP 계약 분기를 검증하며, 실제 백엔드 서버의 HttpOnly 쿠키 속성(`Domain`, `Path`, `SameSite`, `Secure`, `Max-Age`)과 Next.js `/api/*` rewrite 경유 `Set-Cookie` 전달은 실서버 연결 환경(`NEXT_PUBLIC_USE_MOCK_API=false`)에서 별도로 확인해야 한다.
+로컬 자동화 및 MSW/내장 Mock 테스트는 클라이언트 상태 전이와 HTTP 계약 분기를 검증하며, 실제 백엔드 서버(`https://api.campuspolio.cloud`)의 HttpOnly 쿠키 속성(`Path=/; Secure; HttpOnly; SameSite=None`)과 Next.js `/api/*` rewrite 경유 `Set-Cookie` 전달은 실서버 연결 환경(`NEXT_PUBLIC_USE_MOCK_API=false`, 허용 출처 `http://localhost:3000` / `https://campus-polio.vercel.app`)에서 검증한다.
 
-- [ ] `POST /api/auth/login` 성공 시 브라우저 DevTools Application 쿠키 목록에 `accessToken`, `refreshToken`이 `HttpOnly`로 저장되는지 확인
-- [ ] `accessToken` 만료 후 보호 API 호출 시 백엔드가 HTTP `401` + `code: "ACCESS_TOKEN_EXPIRED"`를 반환하고, 이어진 `POST /api/auth/refresh` 응답의 `Set-Cookie`가 Next.js rewrite를 거쳐 브라우저 쿠키를 실제 갱신하는지 확인
-- [ ] Refresh Token 만료·폐기 상태에서 `POST /api/auth/refresh`가 HTTP `401`을 반환하고 공통 헤더·보호 화면이 의도대로 비로그인 상태로 전환되는지 확인
-- [ ] `POST /api/auth/logout` 호출 시 서버 Refresh Token 폐기 및 두 쿠키 삭제(`Max-Age=0`)가 정상 반영되는지 확인
+- [x] `POST /api/auth/login` 성공 시 브라우저 DevTools Application 쿠키 목록에 `accessToken`, `refreshToken`이 `HttpOnly`로 저장되는지 확인 *(2026-12-01 사용자 DevTools 직접 확인 완료)*
+- [x] 비로그인(`401 AUTH_REQUIRED`), 위조 토큰(`401 ACCESS_TOKEN_INVALID`), 무쿠키·위조 Refresh(`401 UNAUTHORIZED`) 응답 및 자동 Refresh 미호출·`/login?next=...` 이동 확인 *(2026-12-01 `http://localhost:3000` Next.js 프로덕션 프록시·Chromium 스모크 완료)*
+- [x] `POST /api/auth/logout` 호출 시 `Set-Cookie`(`Path=/; Max-Age=0; Secure; HttpOnly; SameSite=None`)가 Next.js rewrite를 거쳐 실제 Chromium 브라우저의 `accessToken`·`refreshToken` 두 쿠키를 삭제하는지 확인 *(2026-12-01 Chromium 스모크 완료; 실제 로그인 세션 로그아웃 후 서버 Refresh Token 폐기는 별도 확인 가능)*
+- [x] 15분 이상 경과 후 마이페이지 진입 시 로그인 페이지(`/login?next=...`)로 이동하고, 재로그인 후 원래 마이페이지 경로로 복귀하는 흐름 확인 *(2026-12-02 사용자 실서버 직접 확인 완료)*
+- [ ] 유효한 `refreshToken`이 유지된 상태에서 `accessToken`만 만료되었을 때, DevTools Network 탭에서 보호 API `401 ACCESS_TOKEN_EXPIRED` -> `POST /api/auth/refresh` `200`(`Set-Cookie` 쿠키 갱신) -> 원 요청 1회 재시도로 로그인 이동 없이 무중단 유지되는지 확인 *(2026-12-02 15분 경과 테스트에서 로그인 화면으로 이동함이 관찰되었으므로, 당시 `refreshToken` 동반 만료·미전송 여부 또는 백엔드 실제 `401` 코드·`/api/auth/refresh` 응답 상태는 Network 탭으로 추가 확인 필요)*
+
+> [!NOTE]
+> 실서버 CORS 허용 출처는 `http://localhost:3000`과 `https://campus-polio.vercel.app`으로 확인되었다(다른 로컬 포트나 미등록 도메인의 `POST` 요청은 `403 Invalid CORS request` 반환). 로컬 실서버 점검 시 반드시 `http://localhost:3000`을 사용한다.
 
 ### 4-3. 독립 코드·설계 검수 기록 (`codex` CLI — `gpt-6.2-sol`, `medium`)
 
