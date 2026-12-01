@@ -62,6 +62,8 @@ export const editorScenarios = [
   "presigned-thumbnail-origin",
   "files-load-error-retry",
   "files-load-unauthorized",
+  "files-load-auth-required",
+  "files-load-expired-refresh",
   "files-load-forbidden-retry",
   "files-load-not-found-retry",
   "files-unverified-opaque-ephemeral",

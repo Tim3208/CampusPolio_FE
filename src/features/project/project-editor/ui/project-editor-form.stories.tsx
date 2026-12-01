@@ -853,6 +853,39 @@ export const EditFilesUnauthorizedLoginRecovery: Story = {
   },
 };
 
+export const EditFilesAuthRequiredLoginRecovery: Story = {
+  args: { mode: "edit", scenario: "files-load-auth-required" },
+  /** 세분화된 AUTH_REQUIRED 코드가 반환되어도 파일 패널에서 로그인 복귀 버튼을 동일하게 표시한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await expect(await canvas.findByText("로그인이 만료되어 파일 목록을 불러오지 못했습니다")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "로그인하기" }));
+    await expect(getRouter().push).toHaveBeenCalledWith(`/login?next=%2Fprojects%2F${editorProjectId}%2Fedit`);
+  },
+};
+
+export const EditFilesExpiredTokenAutoRefreshed: Story = {
+  args: { mode: "edit", scenario: "files-load-expired-refresh" },
+  /** 파일 목록 조회가 ACCESS_TOKEN_EXPIRED일 때 자동 Refresh 후 1회 재시도해 목록을 복원한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await expect(await canvas.findByText(editorProjectFiles[0].originalName)).toBeVisible();
+    await expect(
+      getEditorRequests().map(({ method, path }) => `${method} ${path}`),
+    ).toEqual([
+      "GET /api/users/me",
+      `GET ${base}`,
+      `GET ${base}/files`,
+      "POST /api/auth/refresh",
+      `GET ${base}/files`,
+    ]);
+  },
+};
+
 export const EditFilesForbiddenGuidanceAndRetry: Story = {
   args: { mode: "edit", scenario: "files-load-forbidden-retry" },
   /** 파일 목록 조회 403 PROJECT_FORBIDDEN에서 OWNER 권한 전용 안내를 표시하고 재조회로 복구한다. */

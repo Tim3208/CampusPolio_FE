@@ -61,6 +61,7 @@ import {
   appRoutes,
   getProjectDetailPath,
   getProjectEditPath,
+  isUnauthorizedStatusOrCode,
   queryParams,
 } from "@/shared/config";
 import { cn } from "@/shared/lib/utils";
@@ -1959,9 +1960,10 @@ export function ProjectEditorForm({
                 ) : null}
 
                 {filesLoadState === "error" ? (() => {
-                  const isFilesUnauthorized =
-                    filesError?.status === 401 ||
-                    filesError?.code === "UNAUTHORIZED";
+                  const isFilesUnauthorized = isUnauthorizedStatusOrCode(
+                    filesError?.status,
+                    filesError?.code,
+                  );
                   const isFilesForbidden =
                     filesError?.status === 403 ||
                     filesError?.code === "PROJECT_FORBIDDEN";

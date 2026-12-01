@@ -4,6 +4,8 @@
 
 ## 백엔드 리워크 API 교체
 
+[JWT Access Token 자동 재발급 설계·구현 기록](auth-token-refresh.md)은 2026-12-01 기준 백엔드 401 오류 코드 세분화(`AUTH_REQUIRED`, `ACCESS_TOKEN_EXPIRED`, `ACCESS_TOKEN_INVALID`)와 `POST /api/auth/refresh` 자동 재발급 요구사항에 맞춘 프론트엔드 설계·구현·검증 문서다. 브라우저 Single-flight 재발급, 1회 재시도, Refresh 401과 네트워크·5xx 장애 분리, 기존 화면(공통 헤더·마이페이지 가드·이메일 인증·프로젝트 에디터) UX 연동, SSR 다중 사용자 격리 원칙을 다룬다.
+
 [백엔드 1차 변경 FE 구현·검증 계획](backend-phase1-fe-plan.md)은 2026-11-30 기준 개발 인계 및 구현·검증 기록 문서다. 1차 회신과 현재 코드의 파일별 차이, 구현 순서, Mock·Storybook·실서버별 완료 조건과 함께 1-6단계 로컬 코드·계약(5건)·Mock·Storybook(31파일 345스토리, 시각 12화면)·외부 rewrite 대용량(11MiB/100MiB) 전송 구현·검증 결과를 기록했다. 실서버 통합 검증과 영구 파일 참조·상세 권한 필드 등 후속 회신 항목은 분리해 보류한다.
 
 [API 교체 TODO](backend-rework-todo.md)는 2026-11-10 팀 최종 정책과 수신 OpenAPI를 대조한 FE 작업 목록이다. P0~P2와 `FE 선행`·`BE 선합의`를 표시하고 2026-11-09 수신 명세 비교를 기록으로 보존한다. [유저 플로우 안내](user-flow-guide.md)에서 화면의 작업 ID 검색 방법을 확인할 수 있다.

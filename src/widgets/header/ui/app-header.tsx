@@ -3,24 +3,34 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CircleUserRound, FolderArchive, Images, Search, Settings, Upload } from "lucide-react";
 
 import { getCurrentUser } from "@/entities/user";
+import { ApiError, subscribeAuthSession } from "@/shared/api";
 import { appRoutes } from "@/shared/config";
 import { Button } from "@/shared/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/shared/ui/dropdown-menu";
 
+type HeaderSessionProbeStatus =
+  | "authenticated"
+  | "unauthenticated"
+  | "transient-error";
+
 /**
- * 브라우저에서 현재 로그인 사용자를 조회한다.
- * @returns 로그인 상태 여부
+ * 브라우저에서 현재 로그인 사용자를 조회하고 401 미인증과 일시적 네트워크·서버 오류를 구분한다.
+ * @returns 헤더 인증 조회 결과 상태
  */
-async function getIsLoggedIn() {
+async function probeHeaderSessionStatus(): Promise<HeaderSessionProbeStatus> {
   try {
     await getCurrentUser({ cache: "no-store" });
-    return true;
-  } catch {
-    return false;
+    return "authenticated";
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      return "unauthenticated";
+    }
+
+    return "transient-error";
   }
 }
 
@@ -31,23 +41,52 @@ async function getIsLoggedIn() {
 export function AppHeader() {
   const pathname = usePathname();
   const router = useRouter();
+  const authCheckRequestId = useRef(0);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [searchKeyword, setSearchKeyword] = useState("");
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
 
   useEffect(() => {
-    let ignore = false;
+    const requestId = authCheckRequestId.current + 1;
+    authCheckRequestId.current = requestId;
 
-    getIsLoggedIn().then((nextIsLoggedIn) => {
-      if (!ignore) {
-        setIsLoggedIn(nextIsLoggedIn);
+    probeHeaderSessionStatus().then((status) => {
+      if (authCheckRequestId.current !== requestId) {
+        return;
       }
+
+      if (status === "authenticated") {
+        setIsLoggedIn(true);
+        return;
+      }
+
+      if (status === "unauthenticated") {
+        setIsLoggedIn(false);
+        setIsAccountMenuOpen(false);
+      }
+      // 일시적인 네트워크·5xx 오류에서는 이미 확인된 로그인 표시를 임의로 지우지 않는다.
     });
 
     return () => {
-      ignore = true;
+      if (authCheckRequestId.current === requestId) {
+        authCheckRequestId.current += 1;
+      }
     };
   }, [pathname]);
+
+  useEffect(() => {
+    return subscribeAuthSession((event) => {
+      authCheckRequestId.current += 1;
+
+      if (event.type === "authenticated") {
+        setIsLoggedIn(true);
+        return;
+      }
+
+      setIsLoggedIn(false);
+      setIsAccountMenuOpen(false);
+    });
+  }, []);
 
   useEffect(() => {
     const desktopQuery = window.matchMedia("(min-width: 48rem)");
