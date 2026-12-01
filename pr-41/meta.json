@@ -1,0 +1,15 @@
+{
+  "folderKey": "pr-41",
+  "prNumber": 41,
+  "branch": "feat/auth-token-refresh",
+  "updatedAt": "2026-12-01T11:32:28.960Z",
+  "files": [
+    "capture-summary.json",
+    "mobile-390-sb-header-authenticated.png",
+    "mobile-390-sb-mypage-account-switched.png",
+    "mobile-390-sb-mypage-session-expired-banner.png",
+    "pc-1440-sb-header-authenticated.png",
+    "pc-1440-sb-mypage-account-switched.png",
+    "pc-1440-sb-mypage-session-expired-banner.png"
+  ]
+}
