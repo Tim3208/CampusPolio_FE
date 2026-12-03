@@ -135,6 +135,36 @@ export function mapProjectEditorError(
       }
     }
 
+    if (code === "PROJECT_THUMBNAIL_INVALID") {
+      return {
+        field: "thumbnail",
+        dialog: {
+          action: "close",
+          actionLabel: "확인",
+          description:
+            context === "publish"
+              ? "대표 이미지가 삭제되었거나 사용할 수 없는 주소여서 공개 등록하지 않았습니다. 새 대표 이미지를 업로드하거나 올바른 주소를 입력해주세요."
+              : "대표 이미지가 삭제되었거나 사용할 수 없는 주소입니다. 새 대표 이미지를 업로드하거나 올바른 주소를 입력한 뒤 저장해주세요.",
+          title: "대표 이미지를 확인해주세요",
+        },
+      }
+    }
+
+    if (code === "PROJECT_CONTENT_IMAGE_INVALID") {
+      return {
+        field: "content",
+        dialog: {
+          action: "close",
+          actionLabel: "확인",
+          description:
+            context === "publish"
+              ? "본문에 삭제되었거나 사용할 수 없는 이미지가 포함되어 있어 공개 등록하지 않았습니다. 초안은 그대로 유지되니 해당 이미지를 제거하거나 다시 업로드한 뒤 시도해주세요."
+              : "본문에 삭제되었거나 사용할 수 없는 이미지가 포함되어 있습니다. 기존 저장 내용은 유지되니 해당 이미지를 제거하거나 다시 업로드한 뒤 저장해주세요.",
+          title: "본문 이미지를 확인해주세요",
+        },
+      }
+    }
+
     if (code === "PROJECT_CONTENT_TOO_SHORT") {
       return {
         field: "content",

@@ -220,6 +220,18 @@ npm run build
   - `project-editor-form.tsx`: `THUMBNAIL` 업로드 시 `thumbnail` 입력값 자동 반영, 툴바 `이미지 삽입`(`CONTENT_IMAGE`) 업로드 완료 후 `useLayoutEffect`로 편집 가능 상태 반영 직후 `richEditorRef.current.insertImage(name, fileUrl)`의 반환값을 확인해 성공·실패 안내를 구분한다(삽입 대기·파일 삭제 중 저장·발행 레이스 차단 및 삭제 시 본문·대표 이미지 참조 자동 제거 포함).
   - `editor-error.ts`·`phase1-api-contract.test.mts`·`project-editor-form.stories.tsx`: 4,096자 경계, 업로드 썸네일 즉시 발행(`ThumbnailUploadPublish`), 본문 프리사인드 이미지 대괄호 파일명 자동 삽입 및 삭제 시 본문 자동 제거(`InlineImageKnownLimitation`), 지연 업로드 완료 후 삽입(`UploadPendingKnownLimitation`), 기존 프리사인드 썸네일·본문 재저장(`EditPresignedThumbnailSaved`), 파일 목록 재조회 후 S3 프리사인드 본문 저장(`EditFilesUnverifiedSaveDeferredUntilReload`), 로컬 `blob:` 차단(`UnrestorableOriginBlocked`), 삭제 파일 URL 재유입 차단 단위 테스트 반영.
 
+## 9. 2026-12-04 백엔드 회신 반영 (삭제 이미지 Draft 임시저장 허용 및 400 오류 매핑)
+
+- **확정된 백엔드 계약:**
+  - **DRAFT 임시저장(`PATCH /api/projects/{id}`):** 본문에 삭제된 본인 프로젝트 이미지가 남아 있어도 저장을 허용하고, 삭제된 썸네일은 `null`로 비운다. 조회(`GET`) 시에도 삭제된 썸네일은 `thumbnailUrl: null`로 응답한다.
+  - **발행(`POST /api/projects/{id}/publish`):** 본문에 삭제된 이미지가 남아 있으면 `400 PROJECT_CONTENT_IMAGE_INVALID`(발행되지 않고 DRAFT 유지), 삭제된 썸네일 URL은 `400 PROJECT_THUMBNAIL_INVALID`, 빈 썸네일은 `400 PROJECT_THUMBNAIL_REQUIRED`를 반환한다.
+  - **발행된 프로젝트 수정(`PATCH /api/projects/{id}`):** 본문에 삭제된 이미지가 남아 있으면 `400 PROJECT_CONTENT_IMAGE_INVALID`(기존 내용 유지), 삭제된 썸네일 URL은 `400 PROJECT_THUMBNAIL_INVALID`를 반환한다.
+  - **본문 이미지 파싱(`ProjectContentResolver`):** FE 상세 뷰어(`MarkdownViewer`)가 `skipHtml`이므로 HTML `<img>` 태그는 제외하고, 기본 형식 `![설명](URL)`과 함께 캡션 포함 형식(`![설명](URL "캡션")`)·꺾쇠 감싸기(`![설명](<URL>)`) 지원을 합의했다.
+- **FE 확인 및 반영 범위:**
+  - 에디터·상세·내 프로젝트·홈·탐색 전 화면의 `thumbnailUrl: null` 처리를 점검해 이상 없음을 확인했다.
+  - `editor-error.ts`: `PROJECT_CONTENT_IMAGE_INVALID` → `field: "content"`, `PROJECT_THUMBNAIL_INVALID` → `field: "thumbnail"` 전용 대화상자·필드 안내 매핑을 추가했다(`publish`와 `save` 문맥 구분).
+  - `phase1-api-contract.test.mts`·`project-editor-form.stories.tsx`: 위 두 오류 코드의 계약 단위 테스트와 Storybook 상호작용 스토리(`PublishContentImageInvalid`, `EditThumbnailInvalid`)를 추가했다.
+
 ## 9. 2026-12-04 후속 갱신 (AI 코드 리뷰 상세 재연결 · PR #42)
 
 - **결정 근거:** [API 계약 제안서](api-contract-proposal.md#6-팀-결정이-필요한-정책) `D-01` 및 8절 회신 표에 기록된 사용자(오너) 재노출 승인에 따라, 2단계의 임시 숨김을 해제하고 프로젝트 상세 화면에 AI 코드 리뷰 패널을 다시 연결한다. 서버 소유 검사(`S-05`)·권한(`ACCESS-01`)·리뷰 전용 첨부·결과 보관·횟수 제한 정책은 실서버 확인 및 백엔드 합의 후 후속 보강한다.

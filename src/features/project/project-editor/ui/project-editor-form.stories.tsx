@@ -1017,6 +1017,47 @@ export const UnknownForbiddenPublishNoVerify: Story = {
   },
 };
 
+export const PublishContentImageInvalid: Story = {
+  args: { scenario: "publish-content-image-invalid" },
+  /** 발행 시 400 PROJECT_CONTENT_IMAGE_INVALID가 반환되면 본문 필드와 대화상자에서 삭제된 이미지 정리를 안내한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await fillEditorForPublish(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "등록하기" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", {
+      name: "본문 이미지를 확인해주세요",
+    });
+    await expect(dialog).toHaveTextContent("초안은 그대로 유지되니");
+    await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+    await expect(
+      canvas.getByText(/본문에 삭제되었거나 사용할 수 없는 이미지가 포함되어 있어 공개 등록하지 않았습니다/),
+    ).toBeVisible();
+    await expect(getRouter().push).not.toHaveBeenCalled();
+  },
+};
+
+export const EditThumbnailInvalid: Story = {
+  args: { mode: "edit", scenario: "edit-thumbnail-invalid" },
+  /** 수정 저장 시 400 PROJECT_THUMBNAIL_INVALID가 반환되면 대표 이미지 필드를 무효 표시하고 대화상자로 안내한다. */
+  async play({ canvasElement }) {
+    if (isEditorDocsEmbed(canvasElement)) return;
+    const canvas = within(canvasElement);
+    await canvas.findByDisplayValue(editorProject.title);
+    await userEvent.click(canvas.getByRole("button", { name: "수정 저장" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole("dialog", {
+      name: "대표 이미지를 확인해주세요",
+    });
+    await expect(dialog).toHaveTextContent("새 대표 이미지를 업로드하거나");
+    await userEvent.click(within(dialog).getByRole("button", { name: "확인" }));
+    await expect(canvas.getByLabelText("대표 이미지 주소")).toHaveAttribute("aria-invalid", "true");
+    await expect(
+      canvas.getByText(/대표 이미지가 삭제되었거나 사용할 수 없는 주소입니다/),
+    ).toBeVisible();
+    await expect(getRouter().push).not.toHaveBeenCalled();
+  },
+};
+
 export const ConcurrentDropSingleDraft: Story = {
   args: { scenario: "upload-pending" },
   /** 연속 드롭이 발생해도 동기 잠금으로 중복 초안 생성을 막고 단일 프로젝트 ID만 유지한다. */

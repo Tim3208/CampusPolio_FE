@@ -79,6 +79,8 @@ export const editorScenarios = [
   "forbidden",
   "not-found-write",
   "save-error",
+  "publish-content-image-invalid",
+  "edit-thumbnail-invalid",
   "upload-error",
   "partial-upload-error",
   "delete-pending",

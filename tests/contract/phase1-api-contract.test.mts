@@ -799,6 +799,51 @@ test("4·5·6단계 다섯 필드 경계값, 전 필드 임시 URL 차단, 기�
     ).dialog.title,
     "리뷰 파일 개수를 초과했습니다"
   );
+  const contentImagePublishError = mapProjectEditorError(
+    new ApiError("삭제된 본문 이미지", 400, {
+      success: false,
+      code: "PROJECT_CONTENT_IMAGE_INVALID",
+    }),
+    "publish"
+  );
+  assert.equal(contentImagePublishError.field, "content");
+  assert.equal(contentImagePublishError.dialog.action, "close");
+  assert.equal(contentImagePublishError.dialog.title, "본문 이미지를 확인해주세요");
+  assert.match(contentImagePublishError.dialog.description, /초안은 그대로 유지/);
+
+  const contentImageSaveError = mapProjectEditorError(
+    new ApiError("삭제된 본문 이미지", 400, {
+      success: false,
+      code: "PROJECT_CONTENT_IMAGE_INVALID",
+    }),
+    "save"
+  );
+  assert.equal(contentImageSaveError.field, "content");
+  assert.equal(contentImageSaveError.dialog.title, "본문 이미지를 확인해주세요");
+  assert.match(contentImageSaveError.dialog.description, /기존 저장 내용은 유지/);
+
+  const thumbnailPublishError = mapProjectEditorError(
+    new ApiError("삭제된 썸네일", 400, {
+      success: false,
+      code: "PROJECT_THUMBNAIL_INVALID",
+    }),
+    "publish"
+  );
+  assert.equal(thumbnailPublishError.field, "thumbnail");
+  assert.equal(thumbnailPublishError.dialog.action, "close");
+  assert.equal(thumbnailPublishError.dialog.title, "대표 이미지를 확인해주세요");
+  assert.match(thumbnailPublishError.dialog.description, /공개 등록하지 않았습니다/);
+
+  const thumbnailSaveError = mapProjectEditorError(
+    new ApiError("삭제된 썸네일", 400, {
+      success: false,
+      code: "PROJECT_THUMBNAIL_INVALID",
+    }),
+    "save"
+  );
+  assert.equal(thumbnailSaveError.field, "thumbnail");
+  assert.equal(thumbnailSaveError.dialog.title, "대표 이미지를 확인해주세요");
+  assert.match(thumbnailSaveError.dialog.description, /새 대표 이미지를 업로드/);
   assert.deepEqual(
     mapProjectEditorError(
       new ApiError("이미 삭제됨", 404, { success: false, code: "NOT_FOUND" }),

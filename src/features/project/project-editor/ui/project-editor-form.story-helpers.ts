@@ -260,6 +260,9 @@ export const editorHandlers = [
     if (current.scenario === "unauthorized") return errorResponse(401, "UNAUTHORIZED", "로그인이 필요합니다.");
     if (current.scenario === "forbidden") return errorResponse(403, "PROJECT_FORBIDDEN", "프로젝트 소유자만 수정할 수 있습니다.");
     if (current.scenario === "not-found-write") return errorResponse(404, "PROJECT_NOT_FOUND", "프로젝트를 찾을 수 없습니다.");
+    if (current.scenario === "edit-thumbnail-invalid") {
+      return errorResponse(400, "PROJECT_THUMBNAIL_INVALID", "삭제되었거나 유효하지 않은 대표 이미지입니다.");
+    }
     if (current.scenario === "save-error" || (current.scenario === "retry" && current.writes === 1)) {
       return errorResponse(500, "INTERNAL_SERVER_ERROR");
     }
@@ -283,6 +286,9 @@ export const editorHandlers = [
     }
     if (current.scenario === "forbidden") {
       return errorResponse(403, "PROJECT_FORBIDDEN", "프로젝트 소유자만 발행할 수 있습니다.");
+    }
+    if (current.scenario === "publish-content-image-invalid") {
+      return errorResponse(400, "PROJECT_CONTENT_IMAGE_INVALID", "본문에 삭제된 이미지가 포함되어 있습니다.");
     }
     if (current.scenario === "save-error" || (current.scenario === "retry" && current.writes === 1)) {
       return errorResponse(500, "INTERNAL_SERVER_ERROR");
