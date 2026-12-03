@@ -56,6 +56,8 @@
 - 상세 `Normal` 및 리뷰 통합 사례를 변경한다. 상세에서 리뷰 버튼·탭 정지점이 없고 `POST .../review`가 0회임을 검증한다. 기존 리뷰 결과·대기·재시도는 단독 스토리에서 계속 확인한다. 실패 이미지 등 상세에 여전히 필요한 fixture와 handler는 보존한다.
 - 완료 기준은 자료 링크·키보드 탐색·빈 자료 화면이 동작하고, 375/768/1440px에서 상세와 패널 단독 스토리가 각각 의도대로 보이는 것이다.
 
+> **2026-12-04 후속 변경 (PR #42 · `D-01` FE 재노출 승인):** [API 계약 제안서](api-contract-proposal.md#6-팀-결정이-필요한-정책) `D-01` 결정 갱신에 따라 상세 위젯 우측에 `ProjectReviewPanel`과 태블릿 2열 배치를 다시 연결했다. 상세 진입 시 자동 리뷰 요청 0회 원칙은 유지하며, 상세 통합 리뷰 스토리(`ReviewSuccess`·`ReviewEmpty`·`ReviewPending`·`ReviewFailure`·`ReviewRetry`)와 요청 취소·접근성·401 로그인 안내 보강을 반영했다(상세 내역은 9절 참조).
+
 ### 3단계 · SSR 조회와 OWNER 쓰기 경로
 
 | 동작 | 비로그인 | 로그인한 타인 | MEMBER | OWNER |
@@ -178,7 +180,7 @@ npm run build
 ### 반영한 구현 범위 (1-6단계)
 
 - **1단계 (`C-03`, `B-03`):** `ApiResponse.code` 및 `ApiError.code` 추가, `204` 빈 성공 응답 선처리(빈 200·HTML·파싱 실패는 형식 오류로 유지), SSR `accessToken` 쿠키 추출 헬퍼(`extractAccessTokenCookiePair`, `getServerAccessTokenHeaders`), 내장 Mock의 세션 해석과 도메인 처리기 위임 구조 정리(프로젝트 전용 Mock 정책은 `entities/project`에서 `registerMockProjectService`로 등록하고 `shared/api`는 세션 해석·요청 전달 담당), 로그인마다 고유 세션 토큰(`mock-sess-...`) 발급·독립 폐기, 무쿠키/폐기 세션의 대학 이메일 인증 `401 UNAUTHORIZED` 차단·본인 계정만 인증 반영, 무쿠키/폐기 세션의 포트폴리오 생성 실패 wrapper 거절 및 공개 포트폴리오 상세에서 비공개 DRAFT 프로젝트 요약 제외, 프로세스 공유 저장소·Server Action 단일 경로 연동을 통한 SSR-브라우저 Mock 파일·초안 상태 일치.
-- **2단계 (`D-01` 임시 조치):** `ProjectDetailPage`와 `ProjectDetailSkeleton`에서 AI 코드 리뷰 패널 마운트 및 태블릿 2열 빈 칸 제거. `ProjectReviewPanel` 컴포넌트·API·내장 Mock 기존 응답·단독 스토리는 보존하고 `/user-flows`의 상세 리뷰 진입 상태를 임시 숨김 기준으로 갱신.
+- **2단계 (`D-01` 임시 조치):** `ProjectDetailPage`와 `ProjectDetailSkeleton`에서 AI 코드 리뷰 패널 마운트 및 태블릿 2열 빈 칸 제거. `ProjectReviewPanel` 컴포넌트·API·내장 Mock 기존 응답·단독 스토리는 보존하고 `/user-flows`의 상세 리뷰 진입 상태를 임시 숨김 기준으로 갱신. (후속 2026-12-04 PR #42에서 `D-01` FE 재노출 승인으로 상세 재연결 — 9절 참조)
 - **3단계 (`ACCESS-01`, `B-06`):** 상세 SSR의 조건부 `accessToken` 전달(`getProject` 선택적 `headers`), `new`/`edit` 진입에서 로그인(`401`)과 일시 오류 분리 및 대학 인증 강제 리다이렉트 해제(`requiresSchoolVerification`을 포트폴리오 생성 경로로 한정), 마이페이지 카드 `role === "OWNER"`에서만 설정 버튼 노출, 프로젝트 entity의 `isProjectOwner`(`users` 배열 누락 방어 포함) 공통 규칙으로 라우트·폼 OWNER 일치 확인 및 SSR 초기 데이터 전달(추가 `/api/*` 호출 `0`회 단언).
 - **4단계 (`PROJ-01`, `PROJ-02`):** `ProjectWritePayload`(`title, description, content, thumbnail, tags`) 공통 직렬화·검증(`write-contract.ts`)을 프로젝트 entity에 단일 기준으로 두고 프로젝트 전용 Mock 처리기와 공유, 제목 입력란 원시 잘림 해제 및 trim 후 1-255자 기준 검증, 신규/수정 대표 이미지 주소 형식(`http(s)://호스트...` 또는 `/내부경로`) 검증과 기존 저장값 무변형 보존 분리, 서식 및 원문 `<textarea>` 편집(`caretAfter` 문자 오프셋 기반 반복 줄 혼합 개행 복원 포함) 모두에서 두 칸 줄바꿈·들여쓰기·연속 개행·`CRLF`/`LF` 혼합 줄바꿈 보존, 선행 PATCH 없는 단일 `publish`, 직접 선언 의존성(`react-markdown` + `remark-gfm`) 동기 파서 기반 다섯 필드 전체 임시 URL 차단(파서가 해석한 단일 URL은 엔티티 재해석·구두점 제거·세미콜론 분할 없이 원본 그대로 등록 임시 URL 일치 및 표준 `searchParams` 키 조합을 먼저 판정하고, 평문 토큰은 원문 -> 바깥 감싸기 정리 -> 연접 URL 분리 순 OR 판정으로 `filter=current;expires=3600`·`&amp;amp;expires=`·`/preview/1234` 오탐 방지 및 `;https://` 포함 쿼리 서명·느낌표 끝 등록 임시 URL 누락 차단), 발행 `403 PROJECT_PUBLISH_FORBIDDEN`에만 한정한 학교 이메일 인증 연결 및 초안 저장 후 동일 ID `edit` 복귀.
 - **5단계 (`PROJ-03`, `B-07`):** `next.config.ts`에 `experimental.proxyClientMaxBodySize: "110mb"`를 설정해 외부 `/api/*` rewrite 중계에서 100MB multipart 파일 절단 방지, `requestProjectFileUpload`의 `?purpose=CONTENT_IMAGE | THUMBNAIL | REVIEW_SOURCE` 지원, PNG/JPG/JPEG·100MB(`104,857,600` bytes) 및 확장자-MIME 일치 사전검사, 초안 생성 Promise 공유·드롭/업로드 동기 잠금으로 연속 드롭 시 중복 초안 생성 방지, 상세 첨부 `files[].fileUrl` 전수 추적 및 파일 목록 `loading`/`error` 중 입력을 유지한 채 전체 저장·발행 보류, `getProjectFiles`의 로딩·오류(`401 UNAUTHORIZED` 로그인 복귀, `403 PROJECT_FORBIDDEN` OWNER 전용 안내, `404 PROJECT_NOT_FOUND` 대상 부재 안내 포함)·빈 상태 분리와 에셋 패널 상시 `파일 목록 새로고침` 버튼 제공, `deleteProjectFile` 서버 삭제와 응답 대기 중 중복 클릭 방지·타 탭 선삭제 `404` 시 입력 유지 목록 재조회 복구·실패 후 재시도.
@@ -217,3 +219,11 @@ npm run build
   - `rich-markdown-editor.tsx`: `sanitizeMarkdownImageAlt`로 대괄호(`[`, `]`)·개행 포함 파일명이 Markdown 이미지 구문을 깨뜨리지 않도록 정리하고, `insertImage`가 실제 DOM 삽입 성공 여부(`boolean`)를 반환하도록 보강한다.
   - `project-editor-form.tsx`: `THUMBNAIL` 업로드 시 `thumbnail` 입력값 자동 반영, 툴바 `이미지 삽입`(`CONTENT_IMAGE`) 업로드 완료 후 `useLayoutEffect`로 편집 가능 상태 반영 직후 `richEditorRef.current.insertImage(name, fileUrl)`의 반환값을 확인해 성공·실패 안내를 구분한다(삽입 대기·파일 삭제 중 저장·발행 레이스 차단 및 삭제 시 본문·대표 이미지 참조 자동 제거 포함).
   - `editor-error.ts`·`phase1-api-contract.test.mts`·`project-editor-form.stories.tsx`: 4,096자 경계, 업로드 썸네일 즉시 발행(`ThumbnailUploadPublish`), 본문 프리사인드 이미지 대괄호 파일명 자동 삽입 및 삭제 시 본문 자동 제거(`InlineImageKnownLimitation`), 지연 업로드 완료 후 삽입(`UploadPendingKnownLimitation`), 기존 프리사인드 썸네일·본문 재저장(`EditPresignedThumbnailSaved`), 파일 목록 재조회 후 S3 프리사인드 본문 저장(`EditFilesUnverifiedSaveDeferredUntilReload`), 로컬 `blob:` 차단(`UnrestorableOriginBlocked`), 삭제 파일 URL 재유입 차단 단위 테스트 반영.
+
+## 9. 2026-12-04 후속 갱신 (AI 코드 리뷰 상세 재연결 · PR #42)
+
+- **결정 근거:** [API 계약 제안서](api-contract-proposal.md#6-팀-결정이-필요한-정책) `D-01` 및 8절 회신 표에 기록된 사용자(오너) 재노출 승인에 따라, 2단계의 임시 숨김을 해제하고 프로젝트 상세 화면에 AI 코드 리뷰 패널을 다시 연결한다. 서버 소유 검사(`S-05`)·권한(`ACCESS-01`)·리뷰 전용 첨부·결과 보관·횟수 제한 정책은 실서버 확인 및 백엔드 합의 후 후속 보강한다.
+- **FE 반영 범위:**
+  - `ProjectDetailPage`·`ProjectDetailSkeleton`: 우측 `<aside>`에 `<ProjectReviewPanel key={project.projectId} projectId={project.projectId} />`와 태블릿 2열(`md:grid-cols-2 lg:sticky lg:top-6 lg:grid-cols-1`) 배치를 복원하고, 진입 시 자동 요청 0회 원칙을 유지한다.
+  - `reviewProject`·`ProjectReviewPanel`: 선택적 `AbortSignal` 전달, `projectId` 전환·언마운트 시 진행 중 요청 취소 및 stale 응답 차단, 동기 중복 요청 잠금(`isRequestingRef`), 오류 영역 `role="alert"` 및 `401` 인증 오류 시 `/login?next=/projects/{projectId}` 로그인 안내 링크, 리팩토링 예시 코드 `<pre tabIndex={0} role="group">` 키보드 접근성 보강.
+  - Storybook·시각 기준·유저 플로우: `.storybook/test-support.ts`에서 리뷰 패널 a11y 예외 2건 제거, `ProjectReviewPanel`(`ProjectSwitchReset`, `Unauthorized`)·`ProjectDetailPage`(`KeyboardNavigation`, `ReviewSuccess`·`ReviewEmpty`·`ReviewPending`·`ReviewFailure`·`ReviewRetry`)·`ProjectDetailSkeleton` 스토리 및 `tests/visual/baselines/win32/widgets-project-projectdetailpage-normal.png` 갱신, `user-flow-data.ts`의 `DETAIL-04`·`DETAIL-05`·`COND-REVIEW` 설명과 근거 링크 현행화.

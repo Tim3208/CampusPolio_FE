@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useArgs } from "storybook/preview-api";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import { ProjectReviewPanel } from "./project-review-panel";
-import { emptyProjectReview, normalProjectReview, reviewEmptyMessages, reviewFailureMessage, reviewProjectId, reviewSectionTitles } from "./project-review-panel.story-fixtures";
+import { emptyProjectReview, normalProjectReview, reviewEmptyMessages, reviewFailureMessage, reviewProjectId, reviewSectionTitles, reviewUnauthorizedMessage } from "./project-review-panel.story-fixtures";
 import { createReviewScenario, expectNormalReview, expectReviewEnvironment, expectReviewRequests, type ReviewMode, type ReviewScenario } from "./project-review-panel.story-helpers";
 
 const scenarios = {
@@ -12,6 +12,7 @@ const scenarios = {
   success: createReviewScenario("success"),
   empty: createReviewScenario("empty"),
   failure: createReviewScenario("failure"),
+  unauthorized: createReviewScenario("unauthorized"),
   retry: createReviewScenario("retry"),
   playground: createReviewScenario("ready"),
 };
@@ -63,7 +64,7 @@ const meta = {
   title: "Features/Project/ProjectReviewPanel",
   component: ProjectReviewPanel,
   args: { projectId: reviewProjectId, scenario: "ready" },
-  argTypes: { projectId: { control: false, description: "Mock wire 계약을 유지하는 고정 프로젝트 4205" }, scenario: { control: "select", options: ["ready", "pending", "success", "empty", "failure", "retry"], description: "모든 모드는 진입 시 요청 전입니다. 버튼을 누르면 선택한 로컬 응답을 반환합니다." } },
+  argTypes: { projectId: { control: false, description: "Mock wire 계약을 유지하는 고정 프로젝트 4205" }, scenario: { control: "select", options: ["ready", "pending", "success", "empty", "failure", "unauthorized", "retry"], description: "모든 모드는 진입 시 요청 전입니다. 버튼을 누르면 선택한 로컬 응답을 반환합니다." } },
   // 같은 POST 경로를 쓰는 Docs 사례들이 handler·요청 횟수·대기 상태를 공유하지 않게 한다.
   parameters: { layout: "fullscreen", ...scenarioParameters(scenarios.ready), docs: { story: { inline: false, iframeHeight: 600 }, description: { component: "실제 ProjectReviewPanel과 body 없는 POST /api/projects/4205/review를 로컬 MSW로 검증합니다. 고정 상태는 자동 요청하며 Playground는 수동 요청/초기화입니다. Docs는 사례별 iframe으로 handler와 요청 상태를 격리합니다. 예시 코드 pre 영역은 키보드 초점(tabIndex=0)을 지원하며 모든 고정 상태가 a11y error 검사 대상입니다." } } },
   /** 실제 상세 우측 패널과 같은 폭에서 스토리 이동마다 새 패널을 마운트한다. */
@@ -145,9 +146,28 @@ export const Failure: Story = {
     await userEvent.click(canvas.getByRole("button", { name: "리뷰 요청" }));
     await expect(await canvas.findByText(reviewFailureMessage)).toBeVisible();
     await expect(canvas.getByRole("button", { name: "재시도" })).toBeEnabled();
+    await expect(canvas.queryByRole("link", { name: "로그인하기" })).not.toBeInTheDocument();
     await expect(canvas.getByRole("button", { name: "리뷰 요청" })).toBeEnabled();
     await expect(canvas.queryByText("총점")).not.toBeInTheDocument();
     await expectReviewRequests(scenarios.failure, 1);
+  },
+};
+
+export const Unauthorized: Story = {
+  parameters: scenarioParameters(scenarios.unauthorized),
+  /** 비로그인 401 응답 시 오류 안내와 함께 현재 상세 복귀 경로가 담긴 로그인 링크를 표시한다. */
+  async play({ canvasElement }) {
+    await expectReviewEnvironment();
+    const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "리뷰 요청" }));
+    await expect(await canvas.findByText(reviewUnauthorizedMessage)).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "재시도" })).toBeEnabled();
+    await expect(canvas.getByRole("link", { name: "로그인하기" })).toHaveAttribute(
+      "href",
+      `/login?next=${encodeURIComponent(`/projects/${reviewProjectId}`)}`,
+    );
+    await expect(canvas.queryByText("총점")).not.toBeInTheDocument();
+    await expectReviewRequests(scenarios.unauthorized, 1);
   },
 };
 
@@ -207,6 +227,8 @@ export const ProjectSwitchReset: Story = {
       await expect(canvas.queryByText("총점")).not.toBeInTheDocument();
 
       await userEvent.click(canvas.getByRole("button", { name: "지연 응답 완료" }));
+      // 취소된 응답의 비동기 콜백이 처리될 시간 뒤에도 새 프로젝트 화면을 덮어쓰지 않는지 확인한다.
+      await new Promise((resolve) => setTimeout(resolve, 60));
       await expect(canvas.queryByText("총점")).not.toBeInTheDocument();
       await expect(canvas.queryByRole("alert")).not.toBeInTheDocument();
 

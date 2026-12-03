@@ -1,5 +1,18 @@
 # Storybook 사용 안내
 
+## 2026-12-04 후속 갱신 (AI 코드 리뷰 상세 재연결 · PR #42)
+
+아래 `2026-11-02` 전체 집계 표 이후, PR #42에서 프로젝트 상세 AI 코드 리뷰 재연결과 접근성·401 안내 보강으로 다음 두 스토리 파일이 갱신되었다(하단 `2026-11-02` / `2026-10-27` / `2026-10-24` 표는 각 시점 이력으로 보존한다).
+
+| 대상 / source | 현재 스토리 수 | error 설정 | todo 설정 | 변경·고정 스토리 목록 |
+|---|---:|---:|---:|---|
+| [Features/Project/ProjectReviewPanel](../../src/features/project/project-review/ui/project-review-panel.stories.tsx) | 10 | 10 | 0 | `BeforeRequest`, `Pending`, `Success`, `EmptyLists`, `Failure`, `Unauthorized`, `RetrySuccess`, `Playground`, `ProjectSwitchReset`, `PlaygroundDelayAndReset` (`.storybook/test-support.ts`의 기존 `Success`·`RetrySuccess` a11y todo 2건 해소) |
+| [Widgets/Project/ProjectDetailPage](../../src/widgets/project/ui/project-detail-page.stories.tsx) | 17 | 17 | 0 | `Default`, `Normal`, `EmptyContent`, `WithoutOwner`, `WithoutMembers`, `LongContent`, `FailedImages`, `ImageRecovery`, `NetworkError`, `QueryError`, `MissingProject`, `KeyboardNavigation`, `ReviewSuccess`, `ReviewEmpty`, `ReviewPending`, `ReviewFailure`, `ReviewRetry` |
+
+- 시각 기준 이미지: `tests/visual/baselines/win32/widgets-project-projectdetailpage-normal.png`가 상세 우측 리뷰 패널 재노출 기준으로 갱신되었다(12개 baseline 수 유지).
+
+## 2026-11-02 기준 안내 이력
+
 2026-11-02 학교 이메일 인증 개발 검증 기준으로 **29개 파일·297개 기능 스토리**, 접근성 실행 설정 **error 218 / todo 79**다. 인증 28개는 모두 error이며 기존 다른 slice의 todo는 남는다. 별도 시각 기준은 **10개 wrapper 파일·12개 화면**을 유지한다.
 
 정상 자체 설치 뒤 타입·전체 린트·필터 없는 전체 기능·정적 Storybook·변경 없는 기본 Next Turbopack build가 모두 exit 0이었다. 개발/HTTP 정적 인증 66개 화면과 미리보기 24개 조합의 최종 관찰, 초기 즉시 초점 읽기의 정정, audit43과 실제 서버 미검증은 [학교 이메일 인증 기록](school-email-verification.md), [미리보기 기록](portfolio-preview-accessibility.md)을 따른다. 이 개발 확인은 최종 독립 QA·Claude 문서/Wiki 검수·finish·동기화·원본 전달 완료를 뜻하지 않는다.

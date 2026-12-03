@@ -1,9 +1,9 @@
 import { http, HttpResponse } from "msw";
 import { expect, fn, waitFor, within } from "storybook/test";
 import { mockConfig, publicEnv } from "@/shared/config";
-import { emptyProjectReview, normalProjectReview, reviewFailureMessage, reviewPath, reviewSectionTitles } from "./project-review-panel.story-fixtures";
+import { emptyProjectReview, normalProjectReview, reviewFailureMessage, reviewPath, reviewSectionTitles, reviewUnauthorizedMessage } from "./project-review-panel.story-fixtures";
 
-export type ReviewMode = "ready" | "pending" | "success" | "empty" | "failure" | "retry";
+export type ReviewMode = "ready" | "pending" | "success" | "empty" | "failure" | "unauthorized" | "retry";
 type RequestObservation = { method: string; url: string; body: string; mswHasBodyStream: boolean; contentType: string | null; credentials: RequestCredentials; status: number };
 
 /** 정확한 리뷰 POST만 처리하고 스토리별 요청·재시도·지연 자원을 관리한다. */
@@ -44,7 +44,12 @@ export function createReviewScenario(mode: ReviewMode) {
       const currentGeneration = generation;
       const requestMode = activeMode;
       const count = ++requestCount;
-      const status = requestMode === "failure" || (requestMode === "retry" && count === 1) ? 503 : 200;
+      const status =
+        requestMode === "unauthorized"
+          ? 401
+          : requestMode === "failure" || (requestMode === "retry" && count === 1)
+            ? 503
+            : 200;
       const body = await request.clone().text();
       if (currentGeneration !== generation) return HttpResponse.json({ success: true, data: normalProjectReview }, { headers: { "X-Storybook-Fixture": "review-disposed" } });
       requestSpy({ method: request.method, url: request.url, body, mswHasBodyStream: request.body !== null, contentType: request.headers.get("content-type"), credentials: request.credentials, status });
@@ -52,6 +57,7 @@ export function createReviewScenario(mode: ReviewMode) {
       // 이동한 패널의 대기는 로컬 응답으로 종료하고 새 스토리의 관찰은 건드리지 않는다.
       if (currentGeneration !== generation) return HttpResponse.json({ success: true, data: normalProjectReview }, { headers: { "X-Storybook-Fixture": "review-disposed" } });
       const headers = { "X-Storybook-Fixture": `review-${requestMode}`, "X-Storybook-Request-Count": String(count) };
+      if (status === 401) return HttpResponse.json({ success: false, code: "AUTH_REQUIRED", message: reviewUnauthorizedMessage }, { status, headers });
       if (status === 503) return HttpResponse.json({ success: false, message: reviewFailureMessage }, { status, headers });
       return HttpResponse.json({ success: true, data: requestMode === "empty" ? emptyProjectReview : normalProjectReview }, { headers });
     },

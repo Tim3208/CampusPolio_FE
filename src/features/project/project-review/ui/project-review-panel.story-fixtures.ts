@@ -3,6 +3,7 @@ import type { ProjectReview } from "@/entities/project";
 export const reviewProjectId = 4205;
 export const reviewPath = "/api/projects/4205/review";
 export const reviewFailureMessage = "가상 리뷰 서버가 잠시 응답하지 않습니다. 다시 시도해 주세요.";
+export const reviewUnauthorizedMessage = "로그인이 필요한 기능입니다. 로그인 후 다시 시도해 주세요.";
 
 export const normalProjectReview = {
   totalScore: 84,
