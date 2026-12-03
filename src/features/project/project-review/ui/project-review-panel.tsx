@@ -1,6 +1,7 @@
 "use client"
 
-import { useState } from "react"
+import Link from "next/link"
+import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import {
   AlertTriangle,
@@ -12,6 +13,13 @@ import {
 } from "lucide-react"
 
 import { reviewProject, type ProjectReview } from "@/entities/project"
+import { ApiError } from "@/shared/api"
+import {
+  appRoutes,
+  getProjectDetailPath,
+  isUnauthorizedStatusOrCode,
+  queryParams,
+} from "@/shared/config"
 
 type ProjectReviewPanelProps = {
   projectId: number
@@ -71,32 +79,121 @@ function ReviewListSection<TItem>({
   )
 }
 
+type ReviewPanelState = {
+  projectId: number
+  review: ProjectReview | null
+  errorMessage: string
+  isAuthError: boolean
+  isLoading: boolean
+}
+
 /**
  * 프로젝트 상세 페이지에서 AI 코드 리뷰 요청과 결과 표시를 담당한다.
  * @param props 리뷰할 프로젝트 ID
  * @returns AI 코드 리뷰 버튼과 결과 패널
  */
 export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
-  const [review, setReview] = useState<ProjectReview | null>(null)
-  const [errorMessage, setErrorMessage] = useState("")
-  const [isLoading, setIsLoading] = useState(false)
+  const [panelState, setPanelState] = useState<ReviewPanelState>({
+    projectId,
+    review: null,
+    errorMessage: "",
+    isAuthError: false,
+    isLoading: false,
+  })
+  const isRequestingRef = useRef(false)
+  const requestSeqRef = useRef(0)
+  const abortControllerRef = useRef<AbortController | null>(null)
+
+  if (panelState.projectId !== projectId) {
+    setPanelState({
+      projectId,
+      review: null,
+      errorMessage: "",
+      isAuthError: false,
+      isLoading: false,
+    })
+  }
+
+  useEffect(() => {
+    return () => {
+      requestSeqRef.current += 1
+      abortControllerRef.current?.abort()
+      abortControllerRef.current = null
+      isRequestingRef.current = false
+    }
+  }, [projectId])
+
+  const review = panelState.projectId === projectId ? panelState.review : null
+  const errorMessage =
+    panelState.projectId === projectId ? panelState.errorMessage : ""
+  const isAuthError =
+    panelState.projectId === projectId ? panelState.isAuthError : false
+  const isLoading =
+    panelState.projectId === projectId ? panelState.isLoading : false
+  const loginHref = `${appRoutes.login}?${queryParams.next}=${encodeURIComponent(
+    getProjectDetailPath(projectId)
+  )}`
 
   /** 기존 프로젝트 ID로 리뷰를 요청하거나 다시 생성한다. */
   const handleReviewClick = async () => {
-    setIsLoading(true)
-    setErrorMessage("")
+    if (isRequestingRef.current) {
+      return
+    }
+
+    isRequestingRef.current = true
+    const currentSeq = requestSeqRef.current + 1
+    requestSeqRef.current = currentSeq
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
+    setPanelState((prev) => ({
+      projectId,
+      review: prev.projectId === projectId ? prev.review : null,
+      errorMessage: "",
+      isAuthError: false,
+      isLoading: true,
+    }))
 
     try {
-      const result = await reviewProject(projectId)
-      setReview(result)
+      const result = await reviewProject(projectId, {
+        signal: controller.signal,
+      })
+
+      if (requestSeqRef.current !== currentSeq || controller.signal.aborted) {
+        return
+      }
+
+      setPanelState({
+        projectId,
+        review: result,
+        errorMessage: "",
+        isAuthError: false,
+        isLoading: false,
+      })
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : "AI 코드 리뷰를 생성하지 못했습니다."
-      )
+      if (requestSeqRef.current !== currentSeq || controller.signal.aborted) {
+        return
+      }
+
+      const unauthorized =
+        error instanceof ApiError &&
+        isUnauthorizedStatusOrCode(error.status, error.code)
+
+      setPanelState((prev) => ({
+        projectId,
+        review: prev.projectId === projectId ? prev.review : null,
+        errorMessage:
+          error instanceof Error
+            ? error.message
+            : "AI 코드 리뷰를 생성하지 못했습니다.",
+        isAuthError: unauthorized,
+        isLoading: false,
+      }))
     } finally {
-      setIsLoading(false)
+      if (requestSeqRef.current === currentSeq) {
+        isRequestingRef.current = false
+        abortControllerRef.current = null
+      }
     }
   }
 
@@ -131,9 +228,12 @@ export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
       </button>
 
       {errorMessage ? (
-        <div className="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-700">
+        <div
+          role="alert"
+          className="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-700"
+        >
           <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <p>{errorMessage}</p>
           </div>
           <button
@@ -144,6 +244,14 @@ export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
           >
             재시도
           </button>
+          {isAuthError ? (
+            <Link
+              href={loginHref}
+              className="mt-3 ml-2 inline-flex h-8 items-center justify-center rounded-sm border border-main-20 bg-white px-3 text-xs font-bold text-main-10 transition hover:bg-main-22 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-main-10"
+            >
+              로그인하기
+            </Link>
+          ) : null}
         </div>
       ) : null}
 
@@ -254,7 +362,7 @@ export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
             title="리팩토링 제안"
             emptyMessage="리팩토링 제안 없음"
             items={review.refactoringSuggestions}
-            renderItem={(suggestion) => (
+            renderItem={(suggestion, index) => (
               <>
                 <strong className="flex items-center gap-1 text-slate-900">
                   <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -262,7 +370,12 @@ export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
                 </strong>
                 <p className="mt-1">{suggestion.description}</p>
                 {suggestion.exampleCode ? (
-                  <pre className="mt-2 max-h-48 overflow-auto rounded-sm bg-slate-950 p-3 text-[11px] leading-5 text-slate-100">
+                  <pre
+                    tabIndex={0}
+                    role="group"
+                    aria-label={`예시 코드 ${index + 1}: ${suggestion.title}`}
+                    className="mt-2 max-h-48 overflow-auto rounded-sm bg-slate-950 p-3 text-[11px] leading-5 text-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-main-10"
+                  >
                     <code>{suggestion.exampleCode}</code>
                   </pre>
                 ) : null}

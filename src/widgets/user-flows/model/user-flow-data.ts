@@ -39,6 +39,7 @@ const sourcePaths = {
 } as const;
 
 const PROFILE_RETRY_REVISION = "f7dffd591507e76cfa88853836673aea998191bb";
+const REVIEW_RECONNECT_REVISION = "a9a6bd170e0177e834dfb6d61608394d0b08fc86";
 
 /** 조사한 기존 파일과 줄 번호로 구현 또는 기획 근거를 만든다. */
 function evidence(key: keyof typeof sourcePaths, line: number, label: string, revision?: string): FlowEvidence {
@@ -120,8 +121,8 @@ const flows: UserFlow[] = [
   flow("DETAIL-01", "project-detail", "프로젝트 상세를 연다", "제목·본문·작성자·참여자·태그·등록일·조회수·좋아요 수를 확인한다", "구현됨", "[P0 · BE 선합의 · ACCESS-01] 본문·작성자·참여자 표시는 있다. 공개/비공개·삭제 결과를 구별하고 권한 없는 조회의 존재를 숨기는 계약 및 서버 인증 전달은 확인 전이다. 좋아요 표시는 추가/취소 기능이 아니다.", [evidence("detail", 34, "상세 정보")], ["COND-PROJECT-VISIBILITY"], [state("오류", "대상이 없거나 잘못된 ID 또는 상세 조회 실패", "프로젝트를 불러오지 못했어요 안내와 재시도·모음 링크를 표시한다."), state("빈 화면", "본문·작성자·참여자 정보가 없음", "영역별 대체 문구를 표시한다."), state("빈 화면", "대표 이미지·본문 이미지 로드 실패", "대체 표시 또는 이미지 오류 안내를 제공한다.")]),
   flow("DETAIL-02", "project-detail", "첨부 파일을 선택한다", "파일 주소를 새 창에서 연다", "확인 필요", "[P1 · BE 선합의 · PROJ-03] 현재 고정 fileUrl을 새 창으로 연다. 팀 정책의 S3 키·5분 서명 URL 발급/재발급·열람 권한 연결은 없으며 과거 PDF·문서 링크와 신규 PNG/JPG 업로드 범위를 구분해야 한다.", [evidence("detail", 85, "첨부 링크")], [], [state("빈 화면", "첨부 파일이 없음", "첨부 없음 안내를 표시한다."), state("오류", "파일 주소가 만료되거나 외부 열기 실패", "다시 접근할 수 있는 안내를 제공한다.", "제안")]),
   flow("DETAIL-03", "project-detail", "프로젝트 모음으로 돌아가기를 선택한다", "프로젝트 탐색으로 이동한다", "구현됨", "고정 /projects 링크다. 이전 검색 조건 복원을 보장하지 않는다.", [evidence("detail", 44, "모음으로 이동")]),
-  flow("DETAIL-04", "project-detail", "AI 리뷰 요청을 선택한다", "요청한 프로젝트의 리뷰 결과를 확인한다", "확인 필요", "[P2 · BE 선합의 · INTEGRATION-01] 상세 화면에서는 AI 리뷰 진입을 임시 숨겼으며 단독 리뷰 패널·API 계약만 보존돼 있다. 서버의 분석 자료·실행/열람 권한·결과 보관 정책이 확정된 뒤 상세 재노출 여부를 결정한다.", [evidence("review", 78, "단독 AI 리뷰 패널"), evidence("api", 181, "리뷰 API 계약")], ["COND-REVIEW"], [state("진행 중", "리뷰 생성 중", "단독 패널에서 생성 중 표시와 중복 요청 제한을 제공한다."), state("빈 화면", "리뷰 세부 결과가 비어 있음", "단독 패널의 각 결과 영역에 빈 상태 문구를 표시한다."), state("오류", "리뷰 생성 실패", "단독 패널에서 오류와 재시도 버튼을 표시한다.")]),
-  flow("DETAIL-05", "project-detail", "AI 리뷰 다시 생성 또는 재시도를 선택한다", "새 리뷰 응답으로 결과를 갱신한다", "확인 필요", "[P2 · BE 선합의 · INTEGRATION-01] 상세 화면에서는 진입을 숨기고 단독 패널에서만 동일 프로젝트 재요청이 동작한다. 서버 결과 보관·중복 실행·재시도·횟수 제한은 확인 전이다.", [evidence("review", 85, "단독 패널 리뷰 재요청")], ["COND-REVIEW"], [state("오류", "재요청 실패", "단독 패널에서 오류를 표시하고 다시 시도할 수 있다.")]),
+  flow("DETAIL-04", "project-detail", "AI 리뷰 요청을 선택한다", "요청한 프로젝트의 리뷰 결과를 확인한다", "확인 필요", "[P2 · BE 선합의 · INTEGRATION-01] D-01 FE 재노출 승인에 따라 상세 화면 우측에 AI 리뷰 패널이 다시 연결되어 버튼 클릭 시 POST /api/projects/{projectId}/review를 요청한다. 서버 결과 보관·세부 권한(S-05)·횟수 제한은 실제 서버와 연동해 확인한다.", [evidence("detail", 92, "상세 AI 리뷰 패널 연결", REVIEW_RECONNECT_REVISION), evidence("review", 86, "AI 리뷰 패널", REVIEW_RECONNECT_REVISION), evidence("api", 181, "리뷰 API 계약")], ["COND-REVIEW"], [state("진행 중", "리뷰 생성 중", "패널에서 생성 중 표시와 중복 요청 제한을 제공한다."), state("빈 화면", "리뷰 세부 결과가 비어 있음", "패널의 각 결과 영역에 빈 상태 문구를 표시한다."), state("오류", "리뷰 생성 실패 또는 401 미인증", "패널에서 오류와 재시도 버튼을 표시하며 401 응답에서는 로그인 이동 링크를 함께 제공한다.")]),
+  flow("DETAIL-05", "project-detail", "AI 리뷰 다시 생성 또는 재시도를 선택한다", "새 리뷰 응답으로 결과를 갱신한다", "확인 필요", "[P2 · BE 선합의 · INTEGRATION-01] 상세 화면 AI 리뷰 패널에서 동일 프로젝트 재요청과 오류 후 재시도가 동작한다. 서버 결과 보관·중복 실행·재시도·횟수 제한은 실제 서버와 연동해 확인한다.", [evidence("detail", 92, "상세 AI 리뷰 패널 연결", REVIEW_RECONNECT_REVISION), evidence("review", 122, "패널 리뷰 재요청", REVIEW_RECONNECT_REVISION)], ["COND-REVIEW"], [state("오류", "재요청 실패", "패널에서 오류를 표시하고 다시 시도할 수 있다.")]),
   flow("DETAIL-06", "project-detail", "상세에서 관련 작품을 선택한다", "관련 프로젝트 상세를 확인한다", "미구현", "현재 상세에 추천 데이터와 이동 UI가 없다. 기존 후속 기획을 보존한 항목이며 이번 팀 정책 연동의 핵심 구현 대상으로 추가하지 않는다.", [evidence("plan", 242, "관련 작품 후속 기획")], [], [state("빈 화면", "관련 작품이 없음", "추천 영역을 생략하거나 빈 안내를 제공한다.", "제안")]),
   flow("DETAIL-07", "project-detail", "GitHub·PDF·영상 전용 자료를 선택한다", "자료 유형에 맞는 정보와 열람 수단을 확인한다", "미구현", "기존 후속 기획이며 일반 첨부 링크만 있다. 이번 팀 정책의 신규 파일 허용은 PNG/JPG이고 GitHub·PDF·영상 전용 자료 기능의 추가 구현을 뜻하지 않는다.", [evidence("plan", 242, "전용 자료 구조 기획")]),
 
@@ -279,11 +280,11 @@ const conditions: ConditionFlow[] = [
     { when: "소프트 삭제된 프로젝트", result: "팀 정책상 공개·내 목록·검색·포트폴리오 연결 조회에서 제외한다.", origin: "기존" },
     { when: "같은 사용자가 다시 열람", result: "팀 정책은 반복 열람에서도 조회수 증가를 허용한다. 화면 수치와 서버 처리의 실제 확인이 필요하다.", origin: "기존" },
   ], evidence: [evidence("api", 71, "공개 검색 대상"), { path: "src/app/projects/[projectId]/page.tsx", line: 40, label: "상세 서버 조회" }] },
-  { id: "COND-REVIEW", title: "AI 리뷰 요청 가능 조건", summary: "상세 화면 임시 숨김 상태와 미확정 권한 조건", status: "확인 필요", statusNote: "[P2 · BE 선합의 · INTEGRATION-01] 현재 프로젝트 상세 화면에서는 리뷰 진입이 숨겨져 있으며 단독 패널과 API 계약만 유지한다. 서버의 자료·실행/열람 권한·보관·재시도 방식을 확인한 뒤 연결하며 임의 권한 제한을 확정하지 않는다.", cases: [
-    { when: "프로젝트 상세 화면 열람", result: "현재 상세 화면에서는 AI 리뷰 영역과 요청 버튼을 숨기고 자동 리뷰 요청을 보내지 않는다. 단독 리뷰 패널 컴포넌트는 유지한다.", origin: "기존" },
-    { when: "단독 패널에서 생성 중", result: "현재 중복 클릭을 막고 생성 중 상태를 표시한다.", origin: "기존" },
-    { when: "분석 자료 없음·권한 부족·결과 재조회", result: "서버의 현재 처리 방식과 응답을 확인한 뒤 안내를 연결한다. 현재 API 설명만으로 정책을 정할 수 없다.", origin: "기존" },
-  ], evidence: [evidence("detail", 34, "상세 리뷰 진입 숨김"), evidence("review", 78, "단독 패널 요청 조건"), evidence("api", 181, "AI 리뷰 계약 범위")] },
+  { id: "COND-REVIEW", title: "AI 리뷰 요청 가능 조건", summary: "상세 화면 연결 상태와 진행 중 중복 차단·세부 권한 조건", status: "확인 필요", statusNote: "[P2 · BE 선합의 · INTEGRATION-01] 프로젝트 상세 화면에 AI 리뷰 패널이 연결되어 있으며 요청은 사용자가 버튼을 누를 때만 전송한다. 서버의 실행/열람 권한·보관·재시도·횟수 제한은 실제 서버 동작과 함께 확인한다.", cases: [
+    { when: "프로젝트 ID가 있고 요청 중이 아님", result: "상세 화면 우측에 AI 코드 리뷰 패널과 리뷰 요청 버튼을 표시하며 진입 시 자동 요청은 보내지 않는다.", origin: "기존" },
+    { when: "생성 중", result: "동기 요청 잠금과 버튼 비활성화로 중복 클릭을 막고 생성 중 상태를 표시한다.", origin: "기존" },
+    { when: "분석 자료 없음·권한 부족·결과 재조회", result: "서버가 반환한 오류 메시지를 패널에 표시하고 재시도를 제공한다. 세부 권한·보관 정책은 실제 서버 기준으로 확인한다.", origin: "기존" },
+  ], evidence: [evidence("detail", 92, "상세 리뷰 패널 연결", REVIEW_RECONNECT_REVISION), evidence("review", 122, "패널 요청 조건", REVIEW_RECONNECT_REVISION), evidence("api", 181, "AI 리뷰 계약 범위")] },
   { id: "COND-PORTFOLIO-ACCESS", title: "포트폴리오 제작의 인증", summary: "대학 인증 계약과 현재 제작 경로의 차이", status: "확인 필요", statusNote: "[P0 · BE 선합의 · AUTH-02] 팀 정책과 명세는 대학 인증된 사용자만 생성하도록 한다. 현재 제작 경로의 인증 게이트·본인 식별 계약은 미완료다.", cases: [
     { when: "로그인 및 .ac.kr 대학 인증 완료", result: "팀 정책상 포트폴리오를 생성할 수 있다.", origin: "기존" },
     { when: "현재 제작 URL 직접 접근", result: "현재 내 프로젝트 조회를 시도하고 실패하면 오류와 빈 목록을 표시한다.", origin: "기존" },
