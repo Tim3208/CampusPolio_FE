@@ -2,6 +2,7 @@ import Link from "next/link"
 import { ArrowLeft, ExternalLink, Eye, FilePenLine, FileText, Heart } from "lucide-react"
 
 import type { ProjectDetail } from "@/entities/project"
+import { ProjectReviewPanel } from "@/features/project/project-review"
 import { appRoutes } from "@/shared/config"
 import { MarkdownViewer } from "@/shared/ui/markdown-viewer"
 import { ProjectDetailError } from "./project-detail-error"
@@ -24,7 +25,7 @@ function formatProjectDate(value?: string) {
   })
 }
 
-/** 실제 상세 데이터의 메타·Markdown 본문·자료를 조합한다. */
+/** 실제 상세 데이터의 메타·Markdown 본문·자료와 AI 코드 리뷰를 조합한다. */
 export function ProjectDetailPage({ errorMessage, project }: ProjectDetailPageProps) {
   if (errorMessage || !project) return <ProjectDetailError message={errorMessage} />
 
@@ -77,7 +78,7 @@ export function ProjectDetailPage({ errorMessage, project }: ProjectDetailPagePr
           )}
         </article>
         <aside className="min-w-0">
-          <div className="lg:sticky lg:top-6">
+          <div className="grid items-start gap-4 md:grid-cols-2 lg:sticky lg:top-6 lg:grid-cols-1">
             <section className="flex min-w-0 flex-col gap-3 rounded-[14px] border border-[#E3E9F0] bg-[#FDFEFF] p-5 shadow-[0_1px_2px_rgb(0_29_53/.05),0_8px_24px_-14px_rgb(0_29_53/.22)]">
               <div className="flex items-center justify-between"><h2 className="text-base font-bold text-main-00">자료</h2><span className="inline-flex h-[22px] items-center rounded-full bg-main-22 px-2 text-xs font-bold text-main-10">{files.length}</span></div>
               {files.length ? files.map((file) => (
@@ -88,6 +89,7 @@ export function ProjectDetailPage({ errorMessage, project }: ProjectDetailPagePr
                 </a>
               )) : <p className="text-sm text-gray-05">첨부된 자료가 없어요.</p>}
             </section>
+            <ProjectReviewPanel key={project.projectId} projectId={project.projectId} />
           </div>
         </aside>
       </div>

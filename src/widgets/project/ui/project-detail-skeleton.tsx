@@ -1,6 +1,6 @@
 import { Skeleton } from "@/shared/ui/skeleton"
 
-/** 상세 정보의 반응형 본문과 자료 패널 자리를 로딩 중에도 유지한다. */
+/** 상세 정보의 반응형 본문과 자료·AI 코드 리뷰 패널 자리를 로딩 중에도 유지한다. */
 export function ProjectDetailSkeleton() {
   return (
     <main aria-busy="true" className="min-h-screen bg-[#F5F8FB]">
@@ -15,7 +15,7 @@ export function ProjectDetailSkeleton() {
           <Skeleton className="aspect-video w-full rounded-[14px]" />
           <div className="space-y-2"><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-[94%]" /><Skeleton className="h-4 w-[62%]" /></div>
         </div>
-        <div className="lg:sticky lg:top-6"><Skeleton className="h-60 rounded-[14px]" /></div>
+        <div className="grid content-start gap-4 md:grid-cols-2 lg:sticky lg:top-6 lg:grid-cols-1"><Skeleton className="h-60 rounded-[14px]" /><Skeleton className="h-28 rounded-[14px]" /></div>
       </div>
     </main>
   )

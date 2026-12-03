@@ -11,7 +11,7 @@ const meta = {
       story: { inline: false },
       description: {
         component:
-          "상세 조회 중의 실제 반응형 skeleton입니다. aria-busy와 안내를 제공하며 우측에는 단일 자료 패널 자리만 유지합니다.",
+          "상세 조회 중의 실제 반응형 skeleton입니다. aria-busy와 안내를 제공하며 우측에 자료·AI 코드 리뷰 패널 자리를 유지합니다.",
       },
     },
   },
@@ -21,7 +21,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Loading: Story = {
-  /** 로딩 영역의 접근성 의미와 AI 리뷰 제거 후 단일 자료 스켈레톤 배치를 확인한다. */
+  /** 로딩 영역의 접근성 의미와 자료·AI 코드 리뷰 2개 스켈레톤 배치를 확인한다. */
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const main = canvas.getByRole("main");
@@ -30,7 +30,8 @@ export const Loading: Story = {
 
     const sideContainer = main.querySelector(".lg\\:sticky");
     await expect(sideContainer).not.toBeNull();
-    await expect(sideContainer).not.toHaveClass("md:grid-cols-2");
-    await expect(sideContainer?.querySelectorAll('[data-slot="skeleton"]') ?? []).toHaveLength(1);
+    await expect(sideContainer).toHaveClass("md:grid-cols-2");
+    await expect(sideContainer).toHaveClass("lg:grid-cols-1");
+    await expect(sideContainer?.querySelectorAll('[data-slot="skeleton"]') ?? []).toHaveLength(2);
   },
 };

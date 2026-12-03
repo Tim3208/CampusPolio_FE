@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import {
   AlertTriangle,
@@ -71,32 +71,106 @@ function ReviewListSection<TItem>({
   )
 }
 
+type ReviewPanelState = {
+  projectId: number
+  review: ProjectReview | null
+  errorMessage: string
+  isLoading: boolean
+}
+
 /**
  * 프로젝트 상세 페이지에서 AI 코드 리뷰 요청과 결과 표시를 담당한다.
  * @param props 리뷰할 프로젝트 ID
  * @returns AI 코드 리뷰 버튼과 결과 패널
  */
 export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
-  const [review, setReview] = useState<ProjectReview | null>(null)
-  const [errorMessage, setErrorMessage] = useState("")
-  const [isLoading, setIsLoading] = useState(false)
+  const [panelState, setPanelState] = useState<ReviewPanelState>({
+    projectId,
+    review: null,
+    errorMessage: "",
+    isLoading: false,
+  })
+  const isRequestingRef = useRef(false)
+  const requestSeqRef = useRef(0)
+  const abortControllerRef = useRef<AbortController | null>(null)
+
+  if (panelState.projectId !== projectId) {
+    setPanelState({
+      projectId,
+      review: null,
+      errorMessage: "",
+      isLoading: false,
+    })
+  }
+
+  useEffect(() => {
+    return () => {
+      requestSeqRef.current += 1
+      abortControllerRef.current?.abort()
+      abortControllerRef.current = null
+      isRequestingRef.current = false
+    }
+  }, [projectId])
+
+  const review = panelState.projectId === projectId ? panelState.review : null
+  const errorMessage =
+    panelState.projectId === projectId ? panelState.errorMessage : ""
+  const isLoading =
+    panelState.projectId === projectId ? panelState.isLoading : false
 
   /** 기존 프로젝트 ID로 리뷰를 요청하거나 다시 생성한다. */
   const handleReviewClick = async () => {
-    setIsLoading(true)
-    setErrorMessage("")
+    if (isRequestingRef.current) {
+      return
+    }
+
+    isRequestingRef.current = true
+    const currentSeq = requestSeqRef.current + 1
+    requestSeqRef.current = currentSeq
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+
+    setPanelState((prev) => ({
+      projectId,
+      review: prev.projectId === projectId ? prev.review : null,
+      errorMessage: "",
+      isLoading: true,
+    }))
 
     try {
-      const result = await reviewProject(projectId)
-      setReview(result)
+      const result = await reviewProject(projectId, {
+        signal: controller.signal,
+      })
+
+      if (requestSeqRef.current !== currentSeq || controller.signal.aborted) {
+        return
+      }
+
+      setPanelState({
+        projectId,
+        review: result,
+        errorMessage: "",
+        isLoading: false,
+      })
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : "AI 코드 리뷰를 생성하지 못했습니다."
-      )
+      if (requestSeqRef.current !== currentSeq || controller.signal.aborted) {
+        return
+      }
+
+      setPanelState((prev) => ({
+        projectId,
+        review: prev.projectId === projectId ? prev.review : null,
+        errorMessage:
+          error instanceof Error
+            ? error.message
+            : "AI 코드 리뷰를 생성하지 못했습니다.",
+        isLoading: false,
+      }))
     } finally {
-      setIsLoading(false)
+      if (requestSeqRef.current === currentSeq) {
+        isRequestingRef.current = false
+        abortControllerRef.current = null
+      }
     }
   }
 
@@ -131,9 +205,12 @@ export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
       </button>
 
       {errorMessage ? (
-        <div className="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-700">
+        <div
+          role="alert"
+          className="mt-4 rounded-md border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-700"
+        >
           <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <p>{errorMessage}</p>
           </div>
           <button
@@ -262,7 +339,12 @@ export function ProjectReviewPanel({ projectId }: ProjectReviewPanelProps) {
                 </strong>
                 <p className="mt-1">{suggestion.description}</p>
                 {suggestion.exampleCode ? (
-                  <pre className="mt-2 max-h-48 overflow-auto rounded-sm bg-slate-950 p-3 text-[11px] leading-5 text-slate-100">
+                  <pre
+                    tabIndex={0}
+                    role="region"
+                    aria-label={`${suggestion.title} 예시 코드`}
+                    className="mt-2 max-h-48 overflow-auto rounded-sm bg-slate-950 p-3 text-[11px] leading-5 text-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-main-10"
+                  >
                     <code>{suggestion.exampleCode}</code>
                   </pre>
                 ) : null}
