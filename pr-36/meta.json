@@ -1,0 +1,13 @@
+{
+  "folderKey": "pr-36",
+  "prNumber": 36,
+  "branch": "feat/thumbnail-presigned-4096",
+  "updatedAt": "2026-11-30T11:07:38.254Z",
+  "files": [
+    "capture-summary.json",
+    "mobile-390-editor-form-create.png",
+    "mobile-390-editor-page-thumbnail.png",
+    "pc-1440-editor-form-create.png",
+    "pc-1440-editor-page-thumbnail.png"
+  ]
+}

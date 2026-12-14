@@ -1,0 +1,11 @@
+{
+  "folderKey": "pr-37",
+  "prNumber": 37,
+  "branch": "fix/issue-30-detail-error-message",
+  "updatedAt": "2026-11-30T12:01:55.144Z",
+  "files": [
+    "capture-summary.json",
+    "mobile-390-to-be-projects-1.png",
+    "pc-1440-to-be-projects-1.png"
+  ]
+}

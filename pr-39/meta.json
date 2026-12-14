@@ -1,0 +1,11 @@
+{
+  "folderKey": "pr-39",
+  "prNumber": 39,
+  "branch": "fix/issue-26-markdown-a11y",
+  "updatedAt": "2026-11-30T12:11:27.507Z",
+  "files": [
+    "mobile-390-focus-table.png",
+    "pc-1440-focus-code.png",
+    "pc-1440-focus-table.png"
+  ]
+}
